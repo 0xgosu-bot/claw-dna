@@ -1,22 +1,22 @@
 ---
 name: app-check
-description: Use after editing portal/Streamlit code to confirm the app still renders cleanly before restarting or handing back to the user. Triggers when the portal screen is blank, broken, or behaving unexpectedly after a code change, when the user reports "the portal won't load" or "something looks wrong after my edit", when verifying a fix worked end-to-end, or as a pre-restart safety check that catches errors the basic HTTP health probe would miss.
+description: Headless portal render check — imports the FastHTML portal in-process and renders the full page plus every tab with Starlette's TestClient. Catches syntax errors, missing imports, and runtime exceptions that the /app/healthz endpoint misses. Use when the portal behaves unexpectedly after code changes, when you want to verify the portal loads without errors before restarting, or when debugging a blank/broken portal screen.
 ---
 
 # app-check
 
 **Path:** `scripts/app_check.py`
 
-Performs a full headless render of `server.py` using Streamlit's `AppTest` framework. Detects errors the HTTP health endpoint cannot catch.
+Imports `server.py` → `app/main.py` in-process and requests `/app/healthz`, `/app/` and `/app/tab/<slug>` for every entry in `TAB_REGISTRY`. Any module import failure, non-200 response or inline "encountered an error" box counts as a failure. Detects errors the HTTP health endpoint cannot catch.
 
 ## Arguments
 
 | Flag | Description |
 |------|-------------|
 | _(none)_ | Run the headless render check and print result |
-| `--json` | Output result as JSON |
+| `--json` | Also write the result to `memory/app_check_result.json` (read by heartbeat.sh) |
 
-**Exit codes:** `0` = OK, `1` = FAIL, `2` = TIMEOUT, `3` = AppTest unavailable
+**Exit codes:** `0` = OK, `1` = FAIL, `2` = TIMEOUT (30s), `3` = render check unavailable (FastHTML/Starlette not importable)
 
 ## Examples
 

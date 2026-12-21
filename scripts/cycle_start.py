@@ -112,7 +112,7 @@ def portal_health() -> str:
         import urllib.request
 
         with urllib.request.urlopen(
-            "http://localhost:8081/app/_stcore/health", timeout=3
+            "http://localhost:8081/app/healthz", timeout=3
         ) as resp:
             body = resp.read().decode()
         return "ok" if "ok" in body.lower() else f"UNHEALTHY: {body[:60]}"
@@ -724,7 +724,7 @@ def _check_constitution() -> list:
     # 2. Key ports should be listening
     import socket
 
-    for port, name in [(8080, "Caddy"), (8081, "Streamlit")]:
+    for port, name in [(8080, "Caddy"), (8081, "Portal")]:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(2)
         result = s.connect_ex(("localhost", port))

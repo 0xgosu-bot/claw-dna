@@ -1,1 +1,1 @@
-"""Agent Streamlit app package."""
+"""Agent portal package (FastHTML) — tab modules, UI kit and data layer."""

@@ -12,7 +12,7 @@ If server changes aren't taking effect or you get connection refused:
 bash /agent/scripts/server_restart.sh --verify
 ```
 
-This triggers a Streamlit hot-reload (touches `server.py`) and verifies health via /_stcore/health.
+This triggers a portal hot-reload (touches app/main.py) and verifies health via /app/healthz.
 If it doesn't resolve the issue, continue with full triage below.
 
 ## Triage Steps
@@ -45,9 +45,9 @@ Use the utility scripts before manual debugging (all in `/agent/scripts/`):
 | **Network** | Connection refused, timeout | `bash /agent/scripts/health_check.sh`, check ports |
 | **Logic** | Wrong output, unexpected state | Read code, trace data flow |
 | **Resource** | Out of memory, disk full | Clean up, check limits |
-| **Import** | `ModuleNotFoundError`, tab crash on load | See Streamlit tab errors below |
+| **Import** | `ModuleNotFoundError`, tab crash on load | See portal tab errors below |
 
-### 3a. Streamlit-Specific Errors
+### 3a. Portal-Specific Errors
 
 **Tab crash (module import fails):**
 
@@ -56,18 +56,23 @@ Use the utility scripts before manual debugging (all in `/agent/scripts/`):
 cat /agent/memory/server_errors.json
 # Test the import directly:
 uv run python -c "from app import <module_name>"
+# Render just that tab body (slugs: TAB_REGISTRY in app/main.py):
+curl -s http://localhost:8081/app/tab/<slug> | grep -A3 "encountered an error"
 # After fixing the module, errors auto-clear in 48h or manually:
 uv run python scripts/cycle_start.py --clear-old-errors
 ```
 
-**`@st.cache_data` / TTLCache KeyError (banned pattern):**
-
-- Never use `@st.cache_data` in `app/data.py`
-- Most functions now use mtime-based caching (see `prompts/server.md` Data Layer section)
-- For dynamic/computed data, use `@_cache(ttl=N)` from `app/data.py`
+**Stale data after a write / caching problems:**
+- Data loaders live in `app/data/` and must use the decorators in `app/data/_cache.py`
+- Most functions use mtime-based caching (see `prompts/server.md` Data Layer section)
+- For dynamic/computed data, use `@_cache(ttl=N)` from `app/data/_cache.py`
 - Write ops must call `_cache_clear_all()`
 
-**Streamlit hot-reload not picking up changes:**
+**Route 404 / button does nothing:**
+- Client URLs in tab modules must be RELATIVE (`hx_post="memory/save"`, not `"/memory/save"`) — the page uses `<base href="/app/">`
+- Routes are added in the module's `register(rt)`, which runs at server startup — a new route needs a reload
+
+**Portal hot-reload not picking up changes:**
 
 ```bash
 bash /agent/scripts/server_restart.sh --verify

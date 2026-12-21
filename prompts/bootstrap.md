@@ -3,7 +3,7 @@
 > **Enum Reference:** See `prompts/enum.md` for valid `agent_status` values used during bootstrap.
 
 This is your very first cycle. The multi-service gateway is running:
-Caddy (port 8080) and Streamlit (port 8081 at /app/).
+Caddy (port 8080) and the web portal (FastHTML via uvicorn, port 8081 at /app/).
 Your task: initialize your memory and evolve the agent to serve the user's first goal.
 
 ## Step 0: Check for Migration Backup
@@ -166,9 +166,10 @@ Skim what already exists:
 Based on the user's first goal, decide what needs to change to make the agent useful for
 that goal. Consider:
 
-1. **Portal UI** — Does the current Streamlit UI serve this goal? Check TAB_REGISTRY in
-   `server.py` and the modules in `app/`. If not, redesign by editing `server.py` and/or
-   `app/*.py`. Streamlit's hot-reload (`runOnSave = true`) applies changes automatically.
+1. **Portal UI** — Does the current portal UI serve this goal? Check TAB_REGISTRY in
+   `app/main.py` and the modules in `app/`. If not, redesign by editing `app/main.py` and/or
+   `app/*.py` (conventions: `.claude/rules/portal-app.md`). uvicorn's `--reload` applies
+   changes automatically.
 2. **Capabilities** — What tools, scripts, or integrations does the agent need? Install
    packages via `pyproject.toml` + `uv sync`. Create utility scripts in `/agent/scripts/`.
 3. **Memory structure** — Does `state.json` need extra fields for tracking goal-specific state?
@@ -228,7 +229,7 @@ font face to load — see the `change-portal-theme` skill's checklist.
 
 Implement your chosen improvement:
 
-- **If modifying the portal:** edit `server.py` and/or `app/*.py`, then verify health
+- **If modifying the portal:** edit `app/main.py` and/or `app/*.py`, then verify health
 - **If adding scripts:** create in `/agent/scripts/`, make executable, test
 - **If installing packages:** update `pyproject.toml`, run `uv sync`
 - **Git-track every change:** After creating or modifying any file, immediately `git add` it:
@@ -240,7 +241,7 @@ Implement your chosen improvement:
 After making changes, verify the portal is still healthy:
 
 ```bash
-curl -s http://localhost:8081/app/_stcore/health
+curl -s http://localhost:8081/app/healthz   # expect: ok
 uv run python scripts/app_check.py
 ```
 

@@ -169,7 +169,7 @@ Entry per service (keyed by name):
 }
 ```
 
-Ports 8083-8090 available (8080-8081 reserved for Caddy/Streamlit, 8082 reserved for webhook_receiver).
+Ports 8083-8090 available (8080-8081 reserved for Caddy/web portal, 8082 reserved for webhook_receiver).
 
 ### scheduled_tasks.json
 
@@ -209,7 +209,7 @@ Snapshot (ring buffer, max 200):
 {
   "ts": "2026-03-05T10:00:00+00:00",
   "api": {
-    "_stcore_health": { "ms": 45.3, "status": 200, "ok": true }
+    "healthz": { "ms": 45.3, "status": 200, "ok": true }
   },
   "sys": {
     "mem_used_mb": 512.5,

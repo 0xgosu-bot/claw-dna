@@ -24,7 +24,7 @@
         file_server browse
     }
 
-    # Streamlit is not running yet during setup
+    # The portal is not running yet during setup
     handle /app/* {
         respond "Setup in progress — visit / for status." 503
     }

@@ -419,7 +419,7 @@ accepted for backward compatibility.
 
 | Value | Count | Examples |
 |-------|-------|----------|
-| `core` | 8 | Bootstrap, heartbeat, Caddy, Streamlit, memory persistence |
+| `core` | 8 | Bootstrap, heartbeat, Caddy, web portal, memory persistence |
 | `memory` | 5 | Cycle start/close, memory repair, backup, journal archival |
 | `security` | 2 | KeePass credentials, portal auth |
 | `communication` | 2 | Chat interface, Telegram bridge |

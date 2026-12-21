@@ -55,7 +55,7 @@ def test_probe_endpoint_failure(monkeypatch):
         raise OSError("network down")
 
     monkeypatch.setattr(mc.urllib.request, "urlopen", fake_open)
-    result = mc._probe_endpoint("/_stcore/health")
+    result = mc._probe_endpoint("/healthz")
     assert result["ok"] is False
     assert result["status"] == 0
 
@@ -71,7 +71,7 @@ def test_probe_endpoint_success(monkeypatch):
         return FakeResp()
 
     monkeypatch.setattr(mc.urllib.request, "urlopen", fake_open)
-    result = mc._probe_endpoint("/_stcore/health")
+    result = mc._probe_endpoint("/healthz")
     assert result["ok"] is True
     assert result["status"] == 200
 
@@ -84,7 +84,7 @@ def test_collect_snapshot_writes_ring(monkeypatch, patched):
 
     snap = mc.collect_snapshot(max_entries=3)
     assert "ts" in snap
-    assert snap["api"]["_stcore_health"]["ok"] is True
+    assert snap["api"]["healthz"]["ok"] is True
 
     # Add 4 more — should ring-buffer to 3
     for _ in range(4):
@@ -102,11 +102,11 @@ def test_check_regressions_warns(patched):
     # baseline 9 fast snapshots, latest is slow
     entries = []
     for _ in range(9):
-        entries.append({"api": {"_stcore_health": {"ms": 10}}, "sys": {}})
-    entries.append({"api": {"_stcore_health": {"ms": 200}}, "sys": {}})
+        entries.append({"api": {"healthz": {"ms": 10}}, "sys": {}})
+    entries.append({"api": {"healthz": {"ms": 200}}, "sys": {}})
     patched.write_text(json.dumps(entries))
     warns = mc.check_regressions()
-    assert any("_stcore_health" in w for w in warns)
+    assert any("healthz" in w for w in warns)
 
 
 def test_report_table_no_data(capsys, patched):
@@ -124,11 +124,11 @@ def test_report_summary_with_data(patched):
         json.dumps(
             [
                 {
-                    "api": {"_stcore_health": {"ms": 10}},
+                    "api": {"healthz": {"ms": 10}},
                     "sys": {"load_1m": 0.5, "mem_used_mb": 100, "mem_total_mb": 1000},
                 },
                 {
-                    "api": {"_stcore_health": {"ms": 20}},
+                    "api": {"healthz": {"ms": 20}},
                     "sys": {"load_1m": 0.7, "mem_used_mb": 200, "mem_total_mb": 1000},
                 },
             ]
@@ -140,7 +140,7 @@ def test_report_summary_with_data(patched):
 
 
 def test_main_summary_mode(monkeypatch, capsys, patched):
-    patched.write_text(json.dumps([{"api": {"_stcore_health": {"ms": 10}}, "sys": {}}]))
+    patched.write_text(json.dumps([{"api": {"healthz": {"ms": 10}}, "sys": {}}]))
     monkeypatch.setattr("sys.argv", ["metrics_collector.py", "--summary"])
     mc.main()
     out = capsys.readouterr().out
@@ -149,7 +149,7 @@ def test_main_summary_mode(monkeypatch, capsys, patched):
 
 def test_main_report_mode(monkeypatch, capsys, patched):
     patched.write_text(
-        json.dumps([{"api": {"_stcore_health": {"ms": 10}}, "sys": {"load_1m": 0.1}}])
+        json.dumps([{"api": {"healthz": {"ms": 10}}, "sys": {"load_1m": 0.1}}])
     )
     monkeypatch.setattr("sys.argv", ["metrics_collector.py", "--report"])
     mc.main()

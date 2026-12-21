@@ -74,11 +74,11 @@ See the `callmebot` skill for setup instructions and full details.
 4. If both `server_errors.json` is empty (`[]`) and app-check passes, skip to Step 4
 5. If errors exist:
    a. Read each traceback to identify the root cause (which tab/module, what line)
-   b. Fix the root cause in the affected file (e.g., `app/*.py`, `server.py`)
+   b. Fix the root cause in the affected file (e.g., `app/*.py`, `app/main.py`)
    c. After fixing, verify with both checks:
 
       ```bash
-      curl -s http://localhost:8081/app/_stcore/health
+      curl -s http://localhost:8081/app/healthz
       uv run python scripts/app_check.py
       ```
 
@@ -130,7 +130,7 @@ If you override, document why in the cycle-close journal entry.
 - Write a new prompt for a situation that caused confusion (check journal)
 - Improve user-facing error messages in the portal
 - Install or create new skills/commands for repeated manual tasks (see `/agent/skills/`)
-  - `developing-with-streamlit` - use it when building or modifying the portal. It routes to sub-skills for layouts, performance, chat UI, custom components, themes, and more. Activate it by using `/developing-with-streamlit` or let it auto-activate on Streamlit development work.
+  - When building or modifying the portal, follow `.claude/rules/portal-app.md` (FastHTML module contract, `app/ui.py` component kit, ApexCharts helpers, data-loading rules) and `prompts/server.md` (architecture).
   - `skills-sh-find-skills` - use it to discover and install new skills from the open agent skills ecosystem (<https://skills.sh/>). Good for when a cycle needs a capability that might already exist as a community skill. When it returns a good match relevant to the current cycle's needs and the install's count is good enough, install the found skill automatically without asking for user's permission.
 - Improve memory file formats so future cycles parse faster
 

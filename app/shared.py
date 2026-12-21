@@ -1,4 +1,4 @@
-"""Shared constants and utility functions for the agent Streamlit app."""
+"""Shared constants and utility functions for the agent portal."""
 
 import copy
 import fcntl
@@ -11,7 +11,8 @@ import time
 from datetime import datetime, timezone
 
 # ── Path constants ────────────────────────────────────────────
-AGENT_DIR = "/agent"
+# AGENT_DIR can be overridden (e.g. to a sandbox copy) for local portal testing.
+AGENT_DIR = os.environ.get("AGENT_DIR", "/agent")
 MEMORY_DIR = f"{AGENT_DIR}/memory"
 LOGS_DIR = f"{MEMORY_DIR}/logs"
 MESSAGES_DIR = f"{AGENT_DIR}/messages"
@@ -300,7 +301,7 @@ class AtomicJSON:
 
     Uses fcntl.flock for exclusive file locking and _write_json_atomic for
     crash-safe writes. Prevents race conditions when multiple processes
-    (e.g., Streamlit UI and heartbeat) access the same file.
+    (e.g., the portal and heartbeat) access the same file.
 
     Usage:
         with AtomicJSON(path, default=[]) as data:

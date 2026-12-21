@@ -1418,7 +1418,10 @@ def _sys_snapshot_rows(snapshots: list) -> list:
     for s in snapshots:
         if not isinstance(s, dict):
             continue
-        api = _as_dict(s.get("api")).get("_stcore_health")
+        # "healthz" since the FastHTML portal; "_stcore_health" in older
+        # (Streamlit-era) snapshots still sitting in the ring buffer.
+        api_all = _as_dict(s.get("api"))
+        api = api_all.get("healthz") or api_all.get("_stcore_health")
         api = _as_dict(api)
         sysinfo = _as_dict(s.get("sys"))
         rows.append(

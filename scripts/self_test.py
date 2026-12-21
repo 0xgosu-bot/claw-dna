@@ -36,7 +36,7 @@ MEMORY_DIR = AGENT_DIR / "memory"
 APP_DIR = AGENT_DIR / "app"
 SCRIPTS_DIR = AGENT_DIR / "scripts"
 BASE_URL = "http://localhost:8081/app"
-HEALTH_URL = f"{BASE_URL}/_stcore/health"
+HEALTH_URL = f"{BASE_URL}/healthz"
 
 # ── Result accumulator ──────────────────────────────────────────────────────
 
@@ -82,7 +82,7 @@ def _get(path: str, timeout: float = 5.0):
 
 
 def test_server_reachable():
-    """Streamlit health endpoint returns 'ok'."""
+    """Portal health endpoint (/app/healthz) returns 'ok'."""
     t0 = time.monotonic()
     try:
         with urllib.request.urlopen(HEALTH_URL, timeout=5) as resp:
@@ -195,7 +195,7 @@ def test_disk_space():
         _check("disk_workspace_limit", False, str(e))
 
 
-def test_streamlit_running():
+def test_process_manager_running():
     """Process manager (PID 1) is alive and not a zombie."""
     try:
         with open("/proc/1/status") as f:
@@ -232,7 +232,7 @@ def test_messages_dir():
 
 
 def test_web_portal_served():
-    """Streamlit portal root returns a non-empty HTML response."""
+    """Portal root returns a non-empty HTML response."""
     t0 = time.monotonic()
     try:
         with urllib.request.urlopen(f"{BASE_URL}/", timeout=5) as resp:
@@ -454,11 +454,11 @@ def test_no_active_tab_errors():
         _check("no_active_tab_errors", False, str(e)[:80])
 
 
-# ── Suite 8: AppTest headless render ──────────────────────────────────────────
+# ── Suite 8: Headless portal render ──────────────────────────────────────────
 
 
 def test_app_render():
-    """Headless AppTest render of server.py completes without exception."""
+    """Headless render of the portal (full page + every tab) completes without errors."""
     t0 = time.monotonic()
     try:
         r = subprocess.run(
@@ -469,8 +469,8 @@ def test_app_render():
             cwd=str(AGENT_DIR),
         )
         elapsed = (time.monotonic() - t0) * 1000
-        if r.returncode == 3:  # AppTest unavailable — skip
-            _check("app_render", True, "skipped: AppTest not available", elapsed)
+        if r.returncode == 3:  # render check unavailable — skip
+            _check("app_render", True, "skipped: render check not available", elapsed)
         else:
             ok = r.returncode == 0
             output = (r.stdout + r.stderr).strip()[-80:]
@@ -484,11 +484,11 @@ def test_app_render():
 # ── Suite registry ───────────────────────────────────────────────────────────
 
 SUITES = {
-    "server": (test_server_reachable, "Streamlit health endpoint"),
+    "server": (test_server_reachable, "Portal health endpoint"),
     "memory": (test_memory_files, "Memory file JSON validity"),
     "state": (test_state_fields, "state.json fields + heartbeat freshness"),
     "disk": (test_disk_space, "Disk usage limits"),
-    "process": (test_streamlit_running, "Process manager PID 1 alive"),
+    "process": (test_process_manager_running, "Process manager PID 1 alive"),
     "messages": (test_messages_dir, "Message queue files"),
     "portal": (test_web_portal_served, "Portal HTML response"),
     "imports": (test_app_module_imports, "App module imports + render()"),
@@ -496,7 +496,7 @@ SUITES = {
     "syntax": (test_scripts_syntax, "Script syntax validity"),
     "cycle_start": (test_cycle_start_runs, "cycle_start.py --short smoke test"),
     "tab_errors": (test_no_active_tab_errors, "No active tab errors (6h)"),
-    "apptest": (test_app_render, "AppTest headless render of server.py"),
+    "render": (test_app_render, "Headless render of the portal (all tabs)"),
 }
 
 

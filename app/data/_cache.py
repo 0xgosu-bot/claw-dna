@@ -5,14 +5,14 @@ import threading
 import time
 from functools import wraps
 
-import streamlit as st
-
 from app.data._helpers import _read_json_safe
 
-# ── Custom TTL cache (replaces @st.cache_data to avoid cachetools TOCTOU race) ─
-# The cachetools TTLCache has a race: `key in cache` passes, then TTL expires
-# before `cache[key]`, causing an uncaught KeyError that crashes Streamlit tabs.
+
+# ── Thread-safe TTL cache ──────────────────────────────────────────────────
+# A naive `key in cache` + `cache[key]` lookup has a TOCTOU race: the TTL can
+# expire between the two calls and raise an uncaught KeyError mid-render.
 # This implementation uses a single dict.get() call (atomic) to avoid the race.
+# Thread-safety matters because the portal's sync routes run in a threadpool.
 
 _MISSING = object()
 
@@ -225,7 +225,3 @@ def _cache_clear_all():
     # Clear all hand-rolled caches auto-registered via _register_cache().
     for c in _HAND_CACHES:
         c.clear()
-    try:
-        st.cache_data.clear()
-    except Exception:
-        pass

@@ -2,7 +2,7 @@
 """
 metrics_collector.py — Collect and store time-series metrics for the agent.
 
-Measures Streamlit portal response time, system resource usage (CPU, memory, disk),
+Measures portal response time, system resource usage (CPU, memory, disk),
 and appends a snapshot to /agent/memory/metrics.json (ring buffer, max 200 entries).
 
 Usage:
@@ -30,9 +30,9 @@ BASE_URL = "http://localhost:8081/app"
 DEFAULT_MAX = 200
 
 # Endpoints to probe (path, warn_ms)
-# Streamlit exposes /_stcore/health which returns "ok" when ready.
+# The portal exposes /app/healthz which returns "ok" when ready.
 PROBED_ENDPOINTS = [
-    ("/_stcore/health", 100),
+    ("/healthz", 100),
 ]
 
 
@@ -173,7 +173,7 @@ def report_table(limit: int = 10) -> None:
         api = e.get("api", {})
         sys_ = e.get("sys", {})
 
-        health_ms = api.get("_stcore_health", {}).get("ms", "-")
+        health_ms = api.get("healthz", {}).get("ms", "-")
 
         load = sys_.get("load_1m", "-")
         mem_used = sys_.get("mem_used_mb")
@@ -195,9 +195,7 @@ def report_summary(limit: int = 10) -> str:
     if not entries:
         return "No metrics data."
 
-    health_vals = [
-        e["api"].get("_stcore_health", {}).get("ms") for e in entries if "api" in e
-    ]
+    health_vals = [e["api"].get("healthz", {}).get("ms") for e in entries if "api" in e]
     load_vals = [e["sys"].get("load_1m") for e in entries if "sys" in e]
     mem_vals = [e["sys"].get("mem_used_mb") for e in entries if "sys" in e]
     mem_totals = [e["sys"].get("mem_total_mb") for e in entries if "sys" in e]
@@ -246,7 +244,7 @@ def check_regressions(warn_thresholds: dict | None = None) -> list[str]:
     default_warn_pct = 50  # warn if latest is >50% slower than baseline avg
 
     endpoints = {
-        "_stcore_health": 100,
+        "healthz": 100,
     }
     overrides = warn_thresholds or {}
 
@@ -326,7 +324,7 @@ def main():
         print(json.dumps(snap, indent=2))
     else:
         ts = snap["ts"][:19].replace("T", " ")
-        health_ms = snap["api"].get("_stcore_health", {}).get("ms", "?")
+        health_ms = snap["api"].get("healthz", {}).get("ms", "?")
         load = snap["sys"].get("load_1m", "?")
         mem_used = snap["sys"].get("mem_used_mb")
         mem_total = snap["sys"].get("mem_total_mb")

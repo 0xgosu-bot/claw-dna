@@ -46,7 +46,7 @@ def queue_to_inbox(content, cmd_type, timestamp, priority=3):
     """Append a command to inbox.json and write an audit-log line.
 
     Uses AtomicJSON for exclusive file locking to prevent race conditions
-    when both the Streamlit UI and a heartbeat cycle access inbox.json.
+    when both the portal and a heartbeat cycle access inbox.json.
     Priority: 1 (highest) to 5 (lowest), default 3.
     """
     inbox_path = f"{MESSAGES_DIR}/inbox.json"

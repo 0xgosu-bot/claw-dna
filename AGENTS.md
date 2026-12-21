@@ -10,13 +10,13 @@ Agent-specific instructions loaded by the AI coding agent at session start.
 ├── AGENTS.md                    ← This file (agent instructions, directory tree, skills, credentials)
 ├── bootstrap.sh                 ← PID 1 process manager (entrypoint, immutable)
 ├── heartbeat.sh                 ← Heartbeat loop invoked on this script in intervals (immutable)
-├── server.py                    ← Streamlit portal entry point (hot-reloads on edit, invalid python code will break the portal)
+├── server.py                    ← Portal entry point for uvicorn (`server:asgi`; thin shim over app/main.py)
 ├── Caddyfile                    ← Caddy gateway initial config (DO NOT EDIT — use Caddy API instead)
 ├── system.md                    ← Agent system prompt (read-only, immutable)
 ├── constitution.md              ← Immutable rules (read-only, chmod 444)
 ├── pyproject.toml               ← Python dependencies (if edit then `uv sync`)
 │
-├── app/                         ← Streamlit portal pages & modules
+├── app/                         ← Web portal (FastHTML + HTMX; hot-reloads on any .py change, invalid python code will break the portal)
 │
 ├── prompts/                     ← Prompt files to drive agent behaviors
 │
@@ -34,9 +34,7 @@ Agent-specific instructions loaded by the AI coding agent at session start.
 │
 ├── skills/                      ← Agent skills (skill docs and instructions)
 │
-├── .claude/                     ← Claude Code CLI configuration (contain its settings)
-│
-└── .streamlit/                  ← Streamlit configuration
+└── .claude/                     ← Claude Code CLI configuration (contain its settings)
 ```
 
 ## Searching `/agent/`

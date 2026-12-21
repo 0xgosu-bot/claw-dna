@@ -5,17 +5,18 @@ description = "Claw DNA - Python dependencies"
 requires-python = ">=3.11"
 # ── Dependencies ─────────────────────────────────────────────
 # The agent can add packages here and run `uv sync` to install.
-# Streamlit serves the portal with built-in hot-reload (runOnSave=true).
+# The portal is a FastHTML (Starlette/HTMX) app served by uvicorn with
+# --reload (hot-reload on .py changes). Charts use self-hosted ApexCharts.
 dependencies = [
-    "streamlit",
-    "streamlit-autorefresh",
-    "streamlit-chunk-file-uploader",
-    "hydralit-components",
+    "python-fasthtml>=0.15.3",
+    "uvicorn[standard]",
+    "markdown-it-py>=4.0.0",
+    "linkify-it-py>=2.0.0",  # markdown autolinks in app/ui.py
     "numpy<2.0",
-    "plotly",
     "claude-agent-sdk",
     "pykeepass",
     "psutil",
+    "requests",  # telegram_bridge / whatsapp_bridge services
     "duckdb>=1.1",
     "lancedb>=0.36",
     "fastembed>=0.8",

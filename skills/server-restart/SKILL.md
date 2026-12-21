@@ -1,20 +1,20 @@
 ---
 name: server-restart
-description: Trigger the Streamlit portal hot-reload by touching server.py, causing Streamlit's file-watcher to reload the app without a full process restart. Use after editing portal code to apply changes, when the portal is stale or showing old UI, or with --verify to confirm the portal responds after reload.
+description: Trigger a portal hot-reload by touching app/main.py, causing uvicorn's --reload file-watcher to restart the portal worker without restarting the process manager. Use after editing portal code to apply changes, when the portal is stale or showing old UI, or with --verify to confirm the portal responds after reload.
 ---
 
 # server-restart
 
 **Path:** `scripts/server_restart.sh`
 
-Triggers Streamlit's automatic file-watch reload by `touch`ing `server.py`. Faster than a full process restart — no downtime.
+Triggers uvicorn's automatic file-watch reload (`--reload --reload-dir /agent/app`) by `touch`ing `app/main.py`. The worker re-imports `server.py` and every tab module. Much faster than a full process restart — a second or two of downtime.
 
 ## Arguments
 
 | Flag | Description |
 |------|-------------|
-| _(none)_ | Touch server.py to trigger reload |
-| `--verify` | Run `health_check.sh` after the reload to confirm the portal is responding |
+| _(none)_ | Touch app/main.py to trigger reload |
+| `--verify` | Check `http://localhost:8081/app/healthz` after the reload to confirm the portal is responding |
 
 ## Examples
 

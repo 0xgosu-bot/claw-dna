@@ -6,7 +6,7 @@ set -uo pipefail
 
 RETRIES=3
 DELAY=2
-STREAMLIT_URL="http://localhost:8081/app"
+PORTAL_URL="http://localhost:8081/app"
 CADDY_URL="http://localhost:8080"
 FAILED=0
 
@@ -18,21 +18,21 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-check_streamlit_health() {
+check_portal_health() {
   local attempt=0
   local resp=""
 
   while [ $attempt -lt $RETRIES ]; do
     attempt=$((attempt + 1))
-    resp=$(curl -s --max-time 5 "${STREAMLIT_URL}/_stcore/health" 2>/dev/null || echo "")
+    resp=$(curl -s --max-time 5 "${PORTAL_URL}/healthz" 2>/dev/null || echo "")
     if [ "$resp" = "ok" ]; then
-      printf "  %-30s %s\n" "Streamlit health (8081)" "OK"
+      printf "  %-30s %s\n" "Portal health (8081)" "OK"
       return 0
     fi
     [ $attempt -lt $RETRIES ] && sleep "$DELAY"
   done
 
-  printf "  %-30s %s\n" "Streamlit health (8081)" "FAIL (got: '$resp' after $RETRIES attempts)"
+  printf "  %-30s %s\n" "Portal health (8081)" "FAIL (got: '$resp' after $RETRIES attempts)"
   FAILED=1
   return 1
 }
@@ -53,12 +53,12 @@ echo "=== Agent Health Check ==="
 echo "Timestamp: $(date -Iseconds)"
 echo ""
 
-# Check if Streamlit process is running
-STREAMLIT_PID=$(pgrep -f "streamlit run server.py" 2>/dev/null | head -1)
-if [ -n "$STREAMLIT_PID" ]; then
-  echo "Streamlit PID: $STREAMLIT_PID"
+# Check if the portal process is running
+PORTAL_PID=$(pgrep -f "uvicorn server:asgi" 2>/dev/null | head -1)
+if [ -n "$PORTAL_PID" ]; then
+  echo "Portal PID: $PORTAL_PID"
 else
-  echo "Streamlit: NOT RUNNING"
+  echo "Portal: NOT RUNNING"
   FAILED=1
 fi
 
@@ -85,16 +85,16 @@ check_app_render() {
   echo ""
   echo "--- App Render Check ---"
   if timeout 45 uv run python /agent/scripts/app_check.py 2>&1; then
-    printf "  %-30s %s\n" "App render (AppTest)" "OK"
+    printf "  %-30s %s\n" "App render (headless)" "OK"
   else
-    printf "  %-30s %s\n" "App render (AppTest)" "FAIL"
+    printf "  %-30s %s\n" "App render (headless)" "FAIL"
     FAILED=1
   fi
 }
 
 echo ""
 echo "--- Health Checks ---"
-check_streamlit_health
+check_portal_health
 check_caddy_health
 check_app_render
 

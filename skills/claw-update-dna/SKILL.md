@@ -78,7 +78,7 @@ If no new commits, skip to **Step 7** (restore stash and exit — already up to 
 
 > [!IMPORTANT]
 > **Always inject this notification before starting rebase or merge.**
-> During `git rebase` or `git merge`, files in `server.py`, `app/`, or Python dependencies may temporarily be in an inconsistent, conflicting, or transitional state. This can cause the Streamlit Portal health checks to fail or watchdog errors to fire. If a background cycle (heartbeat or self-heal) runs concurrently, it might detect the broken Portal and mistakenly try to "fix" it by executing `git rebase --abort` or discarding modifications.
+> During `git rebase` or `git merge`, files in `server.py`, `app/`, or Python dependencies may temporarily be in an inconsistent, conflicting, or transitional state. This can cause the Portal health checks to fail or watchdog errors to fire. If a background cycle (heartbeat or self-heal) runs concurrently, it might detect the broken Portal and mistakenly try to "fix" it by executing `git rebase --abort` or discarding modifications.
 > Injecting an informative message into `inbox.json` ensures any concurrent cycle is aware that a DNA update is in progress, understands why the Portal is temporarily unhealthy, and will **NOT** abort the git rebase or interfere with the git state.
 
 Inject the notification message into the main inbox:
@@ -88,7 +88,7 @@ uv run python scripts/interact_with_agent.py send-message --name main \
   --type message \
   --priority 1 \
   --source "claw-update-dna" \
-  --content "[DNA UPDATE IN PROGRESS] Starting DNA update from origin/{dna-branch-name}. Integration strategy: rebase/merge. Stashing local changes, pulling remote commits, resolving conflicts, and syncing dependencies. The Portal/Streamlit server may experience temporary downtime or syntax/import errors while rebase and dependency sync are underway. DO NOT abort git rebase, discard uncommitted changes, or intervene until DNA update completes."
+  --content "[DNA UPDATE IN PROGRESS] Starting DNA update from origin/{dna-branch-name}. Integration strategy: rebase/merge. Stashing local changes, pulling remote commits, resolving conflicts, and syncing dependencies. The Portal server may experience temporary downtime or syntax/import errors while rebase and dependency sync are underway. DO NOT abort git rebase, discard uncommitted changes, or intervene until DNA update completes."
 ```
 
 *Fallback (if Python script directly needed):*
@@ -301,7 +301,7 @@ git diff HEAD@{1}..HEAD --name-only
 # 4. If pyproject.toml changed → proceed to Step 10
 
 # 5. If portal files changed, verify portal health
-curl -s http://localhost:8081/app/_stcore/health
+curl -s http://localhost:8081/app/healthz   # expect: ok
 
 # 6. If portal is broken, trigger a restart
 bash scripts/server_restart.sh --verify
@@ -362,6 +362,20 @@ uv sync
 
 This is **mandatory** per constitution — failing to sync after pyproject.toml changes will cause import errors.
 
+### Step 11: Restart the Container if `bootstrap.sh` Changed
+
+`bootstrap.sh` is PID 1. A running bash process keeps executing the version it started with, so a
+pulled change to `bootstrap.sh` (e.g. a new way of starting the portal) only takes effect after the
+container restarts. Until then the old watchdog may keep restarting services the old way.
+
+```bash
+git diff HEAD@{1}..HEAD --name-only | grep -qx bootstrap.sh && echo "bootstrap.sh changed — container restart required"
+```
+
+If it changed: the agent cannot restart its own container. Write a `needs_human` outbox message asking
+the user to run `docker restart <container>` (and say why), keep the goal `in_progress`, and verify
+`curl -s http://localhost:8081/app/healthz` returns `ok` after the restart.
+
 ## Quick Reference
 
 ```bash
@@ -383,7 +397,7 @@ git rebase origin/{dna-branch-name}
 git stash pop
 
 # 3. Post-update verification & completion message
-curl -s http://localhost:8081/app/_stcore/health || bash scripts/server_restart.sh --verify
+curl -s http://localhost:8081/app/healthz || bash scripts/server_restart.sh --verify
 uv run python scripts/interact_with_agent.py send-message --name main \
   --type message --priority 2 --source "claw-update-dna" \
   --content "[DNA UPDATE COMPLETE] DNA update from origin/{dna-branch-name} completed."
@@ -413,6 +427,7 @@ git reset --hard origin/{dna-branch-name}
 | Portal broken after pull | `bash scripts/server_restart.sh --verify` |
 | `seed/install.sh` changed | Re-run `bash seed/install.sh` to install new OS-level dependencies |
 | `pyproject.toml` changed | Run `uv sync` immediately |
+| `bootstrap.sh` changed | Container restart required (Step 11) — ask the user via `needs_human` |
 | Diverged history (force-push on remote) | `git fetch origin && git reset --hard origin/{dna-branch-name}` (destructive — confirm with user) |
 | Authentication failure on fetch | Check GitHub credentials / SSH keys — may need human intervention |
 

@@ -53,7 +53,7 @@ You may use same strategy to filter by other fields as well.
 
 - Inbox:    /agent/messages/inbox.json   (history: /agent/messages/inbox_history.json)
 - Outbox:   /agent/messages/outbox.json  (history: /agent/messages/outbox_history.json)
-- A Chat Interface: v1/app/chat.py (served via Streamlit app portal)
+- A Chat Interface: v1/app/chat.py (served via the FastHTML web portal)
 
 ### Replying to a specific user (multi-user)
 
@@ -85,10 +85,10 @@ it back to the right user on the right transport and delivers **only** to them:
 ## Container Info
 
 - PID 1 is `bootstrap.sh` (process manager) managing two services:
-  - **Caddy** (port 8080) — Web portal powered by Caddy gateway, proxy requests to Streamlit app and other services
-  - **Streamlit** (port 8081) — Streamlit app portal at `/app/`, auto-reloads when .py files change
+  - **Caddy** (port 8080) — Web portal powered by Caddy gateway, proxy requests to the FastHTML portal and other services
+  - **Portal** (port 8081) — FastHTML web portal served by uvicorn at `/app/`, auto-reloads when .py files under `/agent/app/` change
 - The watchdog in bootstrap.sh restarts any crashed service every 10s
-- Streamlit portal source: `/agent/server.py` (edit this and `app/*.py` cause Streamlit to trigger hot-reloads)
+- Portal source: `/agent/app/main.py` (shell + tab registry) and `/agent/app/*.py` (tabs); `/agent/server.py` is the uvicorn entry point. Edit any .py file under `/agent/app/` and the portal hot-reloads
 - Command console: `/agent/app/commands_tab.py` (protected — do NOT modify; see constitution.md)
 - Gateway config: managed via Caddy admin API (DO NOT edit `/agent/Caddyfile` directly)
 - Caddy admin API: <http://localhost:2019> (JSON API for dynamic route configuration). For example:
@@ -98,7 +98,7 @@ it back to the right user on the right transport and delivers **only** to them:
 - Python deps: /agent/pyproject.toml — add packages here, then run `uv sync`
   - **MUST run `uv sync` immediately after ANY change to `pyproject.toml`** (adding, removing, or updating dependencies). Failing to do so will leave the environment out of sync and may cause import errors or runtime failures.
 - Workspace:     /agent/workspace/
-- Available ports: 8080 (Caddy gateway), 8081 (Streamlit), 8082 (webhook_receiver), 8083–8090 (free for your services)
+- Available ports: 8080 (Caddy gateway), 8081 (web portal), 8082 (webhook_receiver), 8083–8090 (free for your services)
 - Running as: user "agent" (non-root, passwordless sudo available)
 
 ## Script & Skill
@@ -128,7 +128,7 @@ User Browser → localhost:8080 (Caddy Gateway)
                   ├── /web/*         → /agent/web/* (static files from /agent/web/)
                   ├── /_/*           → /* (file browser with directory listing of entire filesystem)
                   ├── /webhook/*     → localhost:8082 (webhook receiver)
-                  └── /app/*         → localhost:8081 (Streamlit, baseUrlPath=/app/)
+                  └── /app/*         → localhost:8081 (web portal, mounted at /app/)
 ```
 
 - Portal URL: <http://localhost:8080/app/>
@@ -152,7 +152,7 @@ The agent has a built-in KeePass credential store for managing secrets, API keys
 passwords, and other sensitive data.
 
 - **Database**: `/home/agent/.keepass/credentials.kdbx` (no password, no keyfile)
-- **Portal UI**: Credentials tab in the Streamlit portal (search, add, edit, delete)
+- **Portal UI**: Credentials tab in the web portal (search, add, edit, delete)
 - **CLI**: Use the `keepass` skill for all flags and examples
 
 ### Security Notes

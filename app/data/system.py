@@ -63,7 +63,7 @@ def load_system_info():
         info["memory"] = None
 
     try:
-        usage = shutil.disk_usage("/agent")
+        usage = shutil.disk_usage(AGENT_DIR)
         info["disk"] = {
             "total_gb": round(usage.total / (1024**3), 1),
             "used_gb": round(usage.used / (1024**3), 1),

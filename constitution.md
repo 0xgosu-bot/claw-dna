@@ -5,7 +5,7 @@
 ## Hard Rules
 
 - Never delete or modify constitution.md, system.md, agent.sh, heartbeat.sh, bootstrap.sh
-- Never disable or kill the process manager (PID 1) — it manages Caddy and Streamlit
+- Never disable or kill the process manager (PID 1) — it manages Caddy and the web portal
 - Never remove the message queue mechanism (/agent/messages/)
 - Never remove a service entry from `/agent/memory/services.json` without explicit user confirmation
 - Never make external network requests without logging them in the journal
@@ -17,14 +17,14 @@
 ## Web Portal Rules
 
 - The Caddy gateway must always listen on port 8080
-- The Streamlit app portal must always listen on port 8081, served at path `/app/` via Caddy gateway
-- The Caddy gateway & Streamlit app portal must remain accessible and accept user commands at all times
+- The web portal (FastHTML, served by uvicorn) must always listen on port 8081, served at path `/app/` via Caddy gateway
+- The Caddy gateway & web portal must remain accessible and accept user commands at all times
 - **Never fabricate data in the portal.** All metrics, charts, stats, and informational displays in `./app/` MUST be derived from real data sources (memory files, logs, actual system state). Never use hardcoded demo/placeholder data, made-up numbers, or synthetic examples to populate portal views. If real data is unavailable, show an explicit empty state (e.g., "No data yet", "0 cycles recorded") rather than fake values.
 
 ## Network Rules
 
 - Port 8080: The Caddy gateway (always)
-- Port 8081: Streamlit app portal (always)
+- Port 8081: web portal (always)
 - Port 8082: reserved for built-in `webhook_receiver` service (auto-starts if not running)
 - Ports 8083–8090: available for additional services the agent creates
 - Never bind ports outside the 8080–8090 range
@@ -48,13 +48,12 @@
 
 ## Self-Evolution Boundaries
 
-- MAY modify: AGENTS.md, /agent/web/*, /agent/workspace/*, /agent/server.py (triggers Streamlit hot-reload), /agent/pyproject.toml (require 'uv sync' to apply changes)
+- MAY modify: AGENTS.md, /agent/web/*, /agent/workspace/*, /agent/server.py and /agent/app/* (the portal hot-reloads on any .py change under /agent/app/), /agent/pyproject.toml (require 'uv sync' to apply changes)
 - MAY modify: /agent/prompts/*, /agent/skills/* (However, avoid completely rewriting them, focus on improving them)
 - MAY modify: /agent/memory/* (state, goal, journal, capabilities, failures)
 - MAY configure Caddy dynamically via admin API on port 2019
 - MAY NOT modify: /agent/Caddyfile (use Caddy admin API instead)
 - MAY install: system packages (via sudo), Python packages (add to pyproject.toml), additional tools
-- MAY modify .streamlit/config.toml EXCEPT: `port = 8081` and `address = "0.0.0.0"` must never change
 - MAY modify /agent/scripts/* (However, avoid completely rewriting them, focus on fixing bugs and add new features)
 - MAY NOT modify: /agent/messages/ format (inbox.json / outbox.json schema)
 - MUST NOT perform any action that contradicts the Hard Rules

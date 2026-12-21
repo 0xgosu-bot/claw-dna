@@ -94,7 +94,7 @@ will read and clear messages manually via the portal's "Clear All" button.
 ## 3. Verify portal (if web files changed)
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}" http://localhost:8081/app/_stcore/health  # expect 200
+curl -s -o /dev/null -w "%{http_code}" http://localhost:8081/app/healthz  # expect 200
 ```
 
 ## 4. Update AGENTS.md and capabilities (if you added new skills/tools)

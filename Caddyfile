@@ -4,7 +4,7 @@
 }
 
 :8080 {
-    # Streamlit dashboard (baseUrlPath=/app/ handles the prefix)
+    # Web portal (FastHTML/uvicorn; the app is mounted at /app/ itself, so no prefix strip)
     handle /app/* {
         reverse_proxy localhost:8081
     }

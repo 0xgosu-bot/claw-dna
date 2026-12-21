@@ -2,7 +2,7 @@
   {
     "id": "bootstrap_process_manager",
     "name": "Bootstrap Process Manager",
-    "description": "PID 1 entrypoint that manages Caddy gateway and Streamlit portal, auto-restarts crashed services",
+    "description": "PID 1 entrypoint that manages Caddy gateway and the web portal, auto-restarts crashed services",
     "category": "core",
     "enabled": true
   },
@@ -16,14 +16,14 @@
   {
     "id": "caddy_gateway",
     "name": "Caddy Gateway",
-    "description": "HTTP reverse proxy on port 8080; routes to Streamlit, file browser, and static files; dynamic reconfiguration via admin API",
+    "description": "HTTP reverse proxy on port 8080; routes to the web portal, file browser, and static files; dynamic reconfiguration via admin API",
     "category": "core",
     "enabled": true
   },
   {
-    "id": "streamlit_portal",
-    "name": "Streamlit app portal",
-    "description": "Multi-tab Streamlit app portal at /app/ with hot-reload; dashboard, chat, and grouped feature tabs",
+    "id": "web_portal",
+    "name": "Web Portal (FastHTML)",
+    "description": "Multi-tab FastHTML/HTMX web portal at /app/ (uvicorn, hot-reload); dashboard, chat, and grouped feature tabs",
     "category": "core",
     "enabled": true
   },
@@ -226,7 +226,7 @@
   {
     "id": "metrics_collector",
     "name": "Metrics Collector",
-    "description": "Time-series metrics for Streamlit response time, CPU, memory, and disk usage",
+    "description": "Time-series metrics for portal response time, CPU, memory, and disk usage",
     "category": "observability",
     "enabled": true
   },
@@ -240,14 +240,14 @@
   {
     "id": "health_check",
     "name": "Health Check",
-    "description": "Multi-service health check with retry logic for Streamlit and Caddy endpoints",
+    "description": "Multi-service health check with retry logic for the portal and Caddy endpoints",
     "category": "observability",
     "enabled": true
   },
   {
     "id": "app_render_check",
     "name": "App Render Check",
-    "description": "Headless AppTest framework catching syntax errors, missing imports, and runtime exceptions",
+    "description": "Headless in-process render of every portal tab, catching syntax errors, missing imports, and runtime exceptions",
     "category": "observability",
     "enabled": true
   },

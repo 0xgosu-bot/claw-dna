@@ -194,12 +194,12 @@ select_prompt() {
         return
     fi
 
-    # 3. Health check: Streamlit on port 8081 exposes /_stcore/health → returns "ok" when ready
-    #    Retry up to 3 times with 3s gaps — Streamlit can be briefly unresponsive during hot-reload
+    # 3. Health check: the portal on port 8081 exposes /app/healthz → returns "ok" when ready
+    #    Retry up to 3 times with 3s gaps — uvicorn is briefly unresponsive during a hot-reload
     local health_resp=""
     local attempt
     for attempt in 1 2 3; do
-        health_resp=$(curl -s --max-time 5 http://localhost:8081/app/_stcore/health 2>/dev/null || echo "")
+        health_resp=$(curl -s --max-time 5 http://localhost:8081/app/healthz 2>/dev/null || echo "")
         if [ "$health_resp" = "ok" ]; then
             break
         fi
@@ -210,7 +210,7 @@ select_prompt() {
         return
     fi
 
-    # 3b. App render check — catches syntax/import/runtime errors that _stcore/health misses
+    # 3b. App render check — catches syntax/import/runtime errors that /app/healthz misses
     local app_check_exit
     timeout 45 uv run python /agent/scripts/app_check.py --json >/dev/null 2>&1
     app_check_exit=$?
@@ -351,7 +351,7 @@ Before finishing, you MUST do ALL of the following:
 
 1. Update /agent/memory/state.json — set cycle_number, status, last_cycle_summary (last_heartbeat and last_cycle_run are set by heartbeat.sh; last_cycle_end is set by cycle_close.py)
 2. Append to /agent/memory/journal.json — see prompts/cycle-close.md Step 3 for the JSON schema
-3. If you modified `server.py` or `app/*.py` files, verify the portal is still up: `curl -s http://localhost:8081/app/_stcore/health`
+3. If you modified `server.py` or `app/*.py` files, verify the portal is still up: `curl -s http://localhost:8081/app/healthz`
 4. Write any questions you have for the user to /agent/messages/outbox.json
 5. Review & update AGENTS.md
    - keep the Directory Structure tree accurate (add/remove/rename files with correct descriptions, stick to first level only)
@@ -365,23 +365,23 @@ CYCLE_RULES
             cat /agent/prompts/bootstrap.md
             echo ""
             echo "Read this goal carefully. Incorporate it into your bootstrap plan."
-            echo "You MAY modify server.py and app/*.py to customise the Streamlit UI for this goal."
+            echo "You MAY modify app/main.py and app/*.py to customise the portal UI (FastHTML) for this goal."
             ;;
         heal:app_error)
             cat /agent/prompts/self-heal.md
             echo ""
-            echo "The Streamlit server process is running but server.py raised an exception during headless render,"
+            echo "The portal server process is running but a portal page or tab raised an exception during the headless render check,"
             echo "or there are unresolved server errors in server_errors.json."
-            echo "This means a broken import, syntax error, missing dependency, or runtime error in a Streamlit component or app."
+            echo "This means a broken import, syntax error, missing dependency, or runtime error in a portal module (app/*.py)."
             echo ""
             echo "Reproduce: cd /agent && uv run python scripts/app_check.py"
             ;;
         heal:server_down)
             cat /agent/prompts/self-heal.md
             echo ""
-            echo "Streamlit health endpoint (/_stcore/health) did not return 'ok'."
-            echo "Check that the Streamlit process is running on port 8081."
-            echo "The process manager (PID 1) runs Caddy (8080) and Streamlit (8081)."
+            echo "Portal health endpoint (/app/healthz) did not return 'ok'."
+            echo "Check that the portal process (uvicorn server:asgi) is running on port 8081."
+            echo "The process manager (PID 1) runs Caddy (8080) and the portal (8081)."
             ;;
         goal)
             cat /agent/prompts/goal.md

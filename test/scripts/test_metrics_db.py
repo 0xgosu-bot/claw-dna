@@ -1120,7 +1120,7 @@ def test_sys_snapshots_are_ingested(agent_dir):
             [
                 {
                     "ts": "2026-08-13T12:00:00+00:00",
-                    "api": {"_stcore_health": {"ms": 12.5, "status": 200, "ok": True}},
+                    "api": {"healthz": {"ms": 12.5, "status": 200, "ok": True}},
                     "sys": {"mem_used_mb": 100.0, "load_1m": 0.5},
                 }
             ]

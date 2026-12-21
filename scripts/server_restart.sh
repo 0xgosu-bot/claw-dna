@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
-# server_restart.sh — Trigger Streamlit hot-reload
+# server_restart.sh — Trigger a portal hot-reload
 #
-# Streamlit (managed by bootstrap.sh) watches Python files and reloads
-# automatically when they change (runOnSave=true in .streamlit/config.toml).
-# Touching server.py is the standard way to force a reload.
+# The portal (uvicorn, managed by bootstrap.sh) runs with --reload and watches
+# .py files under /agent/app, reloading automatically when they change.
+# Touching app/main.py (the portal shell) is the standard way to force a reload.
 #
 # Usage: ./server_restart.sh [--verify]
 
@@ -14,15 +14,15 @@ VERIFY=false
 echo "=== Server Reload ==="
 echo "Timestamp: $(date -Iseconds)"
 
-# Trigger Streamlit hot-reload by touching the entry point
-echo "Triggering Streamlit hot-reload (touching server.py)..."
-touch /agent/server.py
-sleep 3  # Streamlit typically reloads within 2-3 seconds
+# Trigger a hot-reload by touching the portal shell (watched by uvicorn --reload)
+echo "Triggering portal hot-reload (touching app/main.py)..."
+touch /agent/app/main.py
+sleep 3  # uvicorn typically reloads within 1-3 seconds
 
 if $VERIFY; then
   echo ""
   echo "--- Verification ---"
-  HEALTH=$(curl -s --max-time 5 http://localhost:8081/app/_stcore/health 2>/dev/null || echo "")
+  HEALTH=$(curl -s --max-time 5 http://localhost:8081/app/healthz 2>/dev/null || echo "")
   if [ "$HEALTH" = "ok" ]; then
     echo "Health check: OK"
   else

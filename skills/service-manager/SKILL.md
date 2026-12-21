@@ -9,7 +9,7 @@ description: Manage agent background processes. Use to register a new background
 
 Manages background agent processes. Use this for any long-running background process (web servers, notebooks, APIs, workers) — it handles PID tracking, health checks, log management, and state.json integration.
 
-If service require a port, chose a port in range 8083–8090. Ports 8080 (Caddy), 8081 (Streamlit), and 8082 (webhook_receiver) are reserved and not managed here.
+If service require a port, chose a port in range 8083–8090. Ports 8080 (Caddy), 8081 (web portal), and 8082 (webhook_receiver) are reserved and not managed here.
 
 ## When to Use
 
@@ -23,7 +23,7 @@ If service require a port, chose a port in range 8083–8090. Ports 8080 (Caddy)
 | Port | Assignment |
 |------|------------|
 | 8080 | Caddy gateway (reserved) |
-| 8081 | Streamlit portal (reserved) |
+| 8081 | Web portal (reserved) |
 | 8082 | **Reserved** — `webhook_receiver` (built-in, auto-starts) |
 | 8083–8090 | Available for agent services |
 
