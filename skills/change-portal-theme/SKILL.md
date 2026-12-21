@@ -1,47 +1,54 @@
 ---
 name: change-portal-theme
-description: Change the visual theme of the Streamlit agent portal on user demand — colors, fonts, borders, dark/light base, and full re-skins. Use whenever the user asks to restyle the portal, switch between dark/light, apply a preset (Dracula, Nord, Spotify, GitHub, Stripe, Solarized, Snowflake, Minimal), tweak primary/background/text colors, change fonts (incl. Google Fonts or custom font files), adjust border radius / widget borders, or align the portal to a brand. Triggers: "change the portal theme", "make the portal dark/light", "use the X theme", "change colors", "change font", "make it look like Y", "rebrand the portal".
+description: Change the visual theme of the agent web portal (FastHTML) on user demand — colors, fonts, border radius, dark/light palette, and full re-skins. Use whenever the user asks to restyle the portal, switch between dark/light, apply a named palette (Dracula, Nord, Solarized, GitHub, ...), tweak primary/background/text colors, change fonts, or align the portal to a brand. Triggers: "change the portal theme", "make the portal dark/light", "use the X theme", "change colors", "change font", "make it look like Y", "rebrand the portal".
 ---
 
 # Change the portal theme
 
-Operational wrapper for restyling **this** portal. All theme syntax, options, design rules, and template catalog live in the upstream skill:
-
-> `skills/developing-with-streamlit/skills/creating-streamlit-themes/SKILL.md`
-
-Read it whenever you need option names, valid values, design principles, or the template list. This file only covers what's specific to this repo.
+The portal's whole look is driven by CSS design tokens. Every component in `app/ui.py` and every tab
+reads colours, fonts and radii from these variables, so a theme change is a token edit — never a
+per-component change.
 
 ## Where to edit
 
-**Only file to touch:** `/Users/vincent/workspace/claw-dex/claw-dna/.streamlit/config.toml`
+**Primary file:** `app/static/style.css` — only the `:root { ... }` block at the top.
 
-Inside that file, modify **only** the `[theme]` block (and `[[theme.fontFaces]]` blocks if adding self-hosted fonts). **Never** touch `[server]` or `[browser]` — they control port, polling, upload limits, and static serving and must survive any theme change. Do not symlink or wholesale-replace the file.
+| Token group | Variables |
+|-------------|-----------|
+| Surfaces | `--bg`, `--bg-elev`, `--surface`, `--surface-2`, `--surface-3`, `--border`, `--border-strong` |
+| Text | `--text`, `--text-2`, `--muted`, `--faint`, `--link` |
+| Brand | `--primary`, `--primary-strong`, `--primary-ink` (text on primary), `--primary-soft` |
+| Status | `--info`, `--success`, `--warning`, `--danger`, `--accent` (+ their `*-soft` translucent variants) |
+| Shape / type | `--radius-sm`, `--radius`, `--radius-lg`, `--shadow`, `--font`, `--mono` |
+
+Leave the layout tokens (`--sidebar-w`, `--drawer-w`, `--topbar-h`) and everything below `:root` alone.
+Never hard-code hex colours in `app/*.py` (see `.claude/rules/portal-app.md`).
+
+**Fonts:** if you change `--font` / `--mono` to a web font, also update the Google Fonts `Link` in the
+`hdrs` tuple of `app/main.py` so the font is actually loaded.
+
+**Emoji / title:** `PORTAL_ICON` and `PORTAL_TITLE` in `app/main.py`.
 
 ## Decision flow
 
-1. **Preset named** ("use Dracula", "make it Spotify-like") → read `skills/developing-with-streamlit/templates/themes/<name>/.streamlit/config.toml`, copy its `[theme]` block (and any `[[theme.fontFaces]]`) over the existing one.
-2. **Dark / light flip** → set `base = "dark"` or `"light"`; remove conflicting overrides.
-3. **Specific tweak** (brand color, font, radius) → edit individual keys under `[theme]`. Look up option names in the upstream skill.
-4. **Ambiguous request** ("make it nicer") → use `AskUserQuestion` with 2–3 preset options and `preview` before editing.
+1. **Palette named** ("use Dracula", "make it Nord-like") → set the surface/text/brand/status tokens
+   from that palette's published colours.
+2. **Dark / light flip** → rewrite the surface and text tokens (light: light `--bg`/`--surface*`,
+   dark `--text*`); keep enough contrast for `--muted` text; re-derive the `*-soft` variants
+   (same hue, ~0.14 alpha).
+3. **Specific tweak** (brand colour, font, radius) → edit only the matching tokens.
+4. **Ambiguous request** ("make it nicer") → propose 2–3 palettes to the user before editing.
 
 ## Applying the change
 
-1. Edit the `[theme]` block in `claw-dna/.streamlit/config.toml`.
-2. Validate TOML: `python3 -c "import tomllib; tomllib.load(open('claw-dna/.streamlit/config.toml','rb'))"`.
-3. Most options take effect on browser refresh (portal runs with `runOnSave = true`).
-4. **Restart required** if you added/changed `[[theme.fontFaces]]` — use the existing `server-restart` skill.
-5. Tell the user to reload their browser tab.
-
-## Repo-specific notes
-
-- Bundled templates live at `skills/developing-with-streamlit/templates/themes/` (dracula, github, minimal, nord, snowflake, solarized-light, spotify, stripe). The upstream skill's templates table lists the primary color and bundled fonts for each.
-- `enableStaticServing` is already configurable in this portal's `config.toml`, so self-hosted fonts via `[[theme.fontFaces]]` work — just remember the restart.
-- **No custom CSS for theming.** Use `config.toml` only, unless the user explicitly asks for CSS. See the upstream skill's "No custom CSS" section.
+1. Edit the `:root` block in `app/static/style.css`.
+2. Static files are served fresh on each request — tell the user to hard-reload the browser tab.
+3. Run `uv run python scripts/app_check.py` if you also touched `app/main.py`.
+4. `git add app/static/style.css` (and `app/main.py` if changed).
 
 ## Checklist before declaring done
 
-- [ ] Only `[theme]` / `[[theme.fontFaces]]` changed in `claw-dna/.streamlit/config.toml`.
-- [ ] `[server]` and `[browser]` blocks untouched.
-- [ ] TOML parses cleanly.
-- [ ] Portal restarted if `[[theme.fontFaces]]` was modified.
+- [ ] Only `:root` tokens changed in `app/static/style.css` (plus the font `Link` in `app/main.py` if the font changed).
+- [ ] Text remains readable on every surface (check `--muted` on `--surface`).
+- [ ] `*-soft` variants updated to match their base colours.
 - [ ] User told to reload the browser tab.

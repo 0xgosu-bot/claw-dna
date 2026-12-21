@@ -29,15 +29,36 @@ Routes:
     GET  /chat/connect   → build the SDK singleton if needed, return status
     GET  /chat/stream    → live bubble (or the full section when the turn ended)
     POST /chat/send      → submit a prompt
-    POST /chat/clear     → clear chat history (keeps the SDK session alive)
+    POST /chat/clear     → clear chat history (keeps the SDK session alive;
+                           refused while a reply is streaming)
     POST /chat/retry     → retry a failed connection
+
+Resilience:
+    * The SDK session id is persisted (``chat_data.save_chat_session_id``)
+      and reloaded at import, so a uvicorn ``--reload`` resumes the session.
+    * ``shutdown()`` (called from the ASGI lifespan) saves a partial reply
+      with an "interrupted" note before the worker dies.
+    * A turn that ends with an error (or a dead ``claude`` subprocess) drops
+      the shared client so the next prompt reconnects.
 """
 
 from __future__ import annotations
 
 import threading
 
-from fasthtml.common import Div, Form, NotStr, Script, Span, Style, Textarea, to_xml
+from fasthtml.common import (
+    Code,
+    Div,
+    Form,
+    NotStr,
+    P,
+    Pre,
+    Script,
+    Span,
+    Style,
+    Textarea,
+    to_xml,
+)
 from markdown_it import MarkdownIt
 from starlette.responses import HTMLResponse
 
@@ -46,10 +67,13 @@ from app.data.chat_data import (
     ClaudeChat,
     append_chat_message,
     load_chat_history,
+    load_chat_session_id,
     save_chat_history,
+    save_chat_session_id,
 )
 
 POLL_SECONDS = 1
+INTERRUPTED_NOTE = "_(Interrupted by a portal reload.)_"
 
 # Model output is rendered as markdown with raw HTML escaped.
 _MD_SAFE = MarkdownIt("gfm-like", {"html": False, "linkify": False})
@@ -64,7 +88,17 @@ _LOCK = threading.RLock()  # guards _CHAT / _TURN / _SESSION_ID (held briefly)
 _BUILD_LOCK = threading.Lock()  # serializes SDK (re)connects
 _CHAT: ClaudeChat | None = None
 _CONNECT_ERROR: str | None = None  # cached failure (cleared by Retry)
-_SESSION_ID: str | None = None  # captured for resumption on reconnect
+
+
+def _initial_session_id() -> str | None:
+    try:
+        return load_chat_session_id()
+    except Exception:  # noqa: BLE001 — never break the import over this
+        return None
+
+
+# Captured for resumption on reconnect; persisted so a reload resumes it.
+_SESSION_ID: str | None = _initial_session_id()
 _TURN: dict = {"streaming": False, "text": "", "events": []}
 
 
@@ -97,7 +131,7 @@ def _get_or_create_chat() -> ClaudeChat | None:
     build lock is held, so renders / stream polls are not blocked). A failure
     is cached in ``_CONNECT_ERROR`` so it does not re-block every request.
     """
-    global _CHAT, _CONNECT_ERROR
+    global _CHAT, _CONNECT_ERROR, _SESSION_ID
     with _BUILD_LOCK:
         if _CONNECT_ERROR is not None:
             return None
@@ -118,22 +152,80 @@ def _get_or_create_chat() -> ClaudeChat | None:
             _CONNECT_ERROR = str(exc) or exc.__class__.__name__
             with _LOCK:
                 _CHAT = None
+                if _SESSION_ID:
+                    # A stale resume id can make every connect fail: let
+                    # "Retry connection" start a fresh session (the history
+                    # is still injected into the system prompt).
+                    _SESSION_ID = None
+                    try:
+                        save_chat_session_id(None)
+                    except Exception:  # noqa: BLE001
+                        pass
             return None
         with _LOCK:
             _CHAT = built
         return built
 
 
+def _remember_session(chat: ClaudeChat | None) -> None:
+    """Capture the chat's SDK session id and persist it (best effort)."""
+    global _SESSION_ID
+    sid = None
+    if chat is not None:
+        try:
+            sid = chat.session_id
+        except Exception:  # noqa: BLE001
+            sid = None
+    if sid:
+        _SESSION_ID = sid
+    try:
+        save_chat_session_id(_SESSION_ID)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _close_async(chat: ClaudeChat) -> None:
+    """Close a client off the request path (close() may block for seconds)."""
+
+    def _run():
+        try:
+            chat.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_run, daemon=True, name="chat-close").start()
+
+
+def _drop_chat(chat: ClaudeChat | None) -> None:
+    """Forget the shared client (if it is still current) so the next prompt
+    reconnects. Caller holds ``_LOCK``."""
+    global _CHAT
+    if chat is not None and chat is _CHAT:
+        _CHAT = None
+        _close_async(chat)
+
+
 def _finish_turn(chat: ClaudeChat | None) -> None:
-    """Stream complete: final drain, save reply to history, capture session id."""
+    """Stream complete: final drain, save reply to history, capture session id.
+
+    A turn that errored (or whose ``claude`` subprocess died) drops the shared
+    client — it is likely broken — so the next prompt builds a fresh one. If
+    that client never produced a session id, the resumed id is probably the
+    cause (e.g. a stale persisted id), so it is forgotten too.
+    """
     global _SESSION_ID
     if chat is not None:
         _absorb(chat.poll())
     full_text = _TURN["text"]
+    failed = any(ev.get("type") == "error" for ev in _TURN["events"])
     if full_text:
         append_chat_message("assistant", full_text)
-    if chat is not None and chat.session_id:
-        _SESSION_ID = chat.session_id
+    broken = chat is not None and (failed or not _alive(chat))
+    if broken and not chat.session_id:
+        _SESSION_ID = None
+    _remember_session(chat)
+    if broken:
+        _drop_chat(chat)
     _turn_reset()
 
 
@@ -159,11 +251,49 @@ def _submit(prompt: str) -> str | None:
             return "Chat session is not available. Please check Claude Code CLI authentication."
         if _TURN["streaming"]:
             return "A reply is still streaming — wait for it to finish."
+        try:
+            chat.submit(prompt)
+        except Exception as exc:  # noqa: BLE001 — closed/dead client
+            _drop_chat(chat)
+            return f"Could not send the prompt ({exc}). Please try again."
         append_chat_message("user", prompt)
         _turn_reset()
-        chat.submit(prompt)
         _TURN["streaming"] = True
         return None
+
+
+def shutdown() -> None:
+    """Worker shutdown hook (ASGI lifespan): keep what we can across a reload.
+
+    If a turn is streaming, drain the remaining events, commit the partial
+    reply with an "interrupted" note, persist the session id and close the
+    SDK client. Safe to call when nothing is connected, and idempotent.
+    """
+    global _CHAT
+    with _LOCK:
+        chat = _CHAT
+        if _TURN["streaming"]:
+            if chat is not None:
+                try:
+                    _absorb(chat.poll())
+                except Exception:  # noqa: BLE001
+                    pass
+            text = _TURN["text"].rstrip()
+            try:
+                append_chat_message(
+                    "assistant",
+                    f"{text}\n\n{INTERRUPTED_NOTE}" if text else INTERRUPTED_NOTE,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            _turn_reset()
+        _remember_session(chat)
+        _CHAT = None
+    if chat is not None:
+        try:
+            chat.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ── Rendering ────────────────────────────────────────────────────────────
@@ -235,7 +365,9 @@ def _live_msg():
     body = [_md(_TURN["text"] or "Processing...")]
     for ev in list(_TURN["events"]):
         if ev.get("type") == "tool_use":
-            body.append(ui.caption(f"Used tool: {ui.esc(ev.get('name', '?'))}"))
+            body.append(
+                Div("Used tool: ", Code(str(ev.get("name", "?"))), cls="ui-caption")
+            )
         elif ev.get("type") == "thinking":
             body.append(ui.expander("Thinking...", _md(ev.get("text", ""))))
     body.append(
@@ -260,9 +392,12 @@ def _connect_block():
     if _CONNECT_ERROR is not None:
         return Div(
             ui.warning(
-                f"Could not start Claude Code chat session: {ui.esc(_CONNECT_ERROR)}\n\n"
-                "Make sure Claude Code CLI is authenticated:\n"
-                "```\ndocker exec -it myagent claude\n```"
+                Div(
+                    P(f"Could not start Claude Code chat session: {_CONNECT_ERROR}"),
+                    P("Make sure Claude Code CLI is authenticated:"),
+                    Pre(Code("docker exec -it myagent claude")),
+                    cls="md",
+                )
             ),
             ui.btn(
                 "Retry connection",
@@ -293,8 +428,11 @@ def render(req, sess, *, notice=None):
         if _submit(pending):
             # Drop the pending prompt when the chat session is unavailable.
             pending_warning = ui.warning(
-                "Chat session is not available. Could not send prompt:\n\n"
-                + ui.esc(pending[:200])
+                Div(
+                    P("Chat session is not available. Could not send prompt:"),
+                    P(pending[:200]),
+                    cls="md",
+                )
             )
 
     streaming = bool(_TURN["streaming"])
@@ -315,6 +453,8 @@ def render(req, sess, *, notice=None):
             hx_target="#chat-root",
             hx_swap="outerHTML",
             hx_confirm="Clear the chat history?",
+            disabled=streaming,
+            title="Wait for the reply to finish" if streaming else None,
         )
 
     composer = Div(
@@ -389,14 +529,26 @@ def register(rt):
         if not prompt or _TURN["streaming"]:
             return render(req, sess)
         err = _submit(prompt)
-        return render(req, sess, notice=ui.error(err) if err else None)
+        return render(
+            req, sess, notice=ui.error(Div(P(err), cls="md")) if err else None
+        )
 
     @rt("/chat/clear", methods=["post"])
     def post_clear(req, sess):
+        # Clearing mid-reply would orphan the SDK turn: its unread messages
+        # stay in the stream and every later prompt would show the previous
+        # reply. Refuse until the turn finishes.
         with _LOCK:
-            save_chat_history([])
-            _turn_reset()
-        return render(req, sess)
+            busy = bool(_TURN["streaming"])
+            if not busy:
+                save_chat_history([])
+                _turn_reset()
+        notice = (
+            ui.warning("A reply is still streaming. Clear the chat when it finishes.")
+            if busy
+            else None
+        )
+        return render(req, sess, notice=notice)
 
     @rt("/chat/retry", methods=["post"])
     def post_retry(req, sess):

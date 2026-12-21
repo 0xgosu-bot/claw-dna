@@ -1,4 +1,4 @@
-"""Tab: Agent Overview — suggestions, goal performance, evolution balance, health.
+"""Tab: Overview — suggestions, goal performance, evolution balance, health.
 
 Sections: live health strip · Today at a Glance · Suggestions | Evolution
 Balance · Goal Performance · Cycle Velocity · Recent Improvements (with an
@@ -70,7 +70,18 @@ _CSS = Style("""
 
 def _cstatus(c: dict, default: str = "") -> str:
     """Cycle status (newer cycle entries store it as ``cycle_status``)."""
-    return c.get("status") or c.get("cycle_status") or default
+    return c.get("cycle_status") or c.get("status") or default
+
+
+def _cfield(e: dict, key: str, default=None):
+    """Journal/cycle field under its current name (``cycle_number``,
+    ``cycle_type``, ``cycle_category``, ``cycle_goal``) with a fallback to the
+    pre-rename key (``cycle``, ``type``, ``category``, ``goal``)."""
+    new = "cycle_number" if key == "cycle" else f"cycle_{key}"
+    val = e.get(new)
+    if val is None or val == "":
+        val = e.get(key)
+    return default if val is None or val == "" else val
 
 
 def _safe_md(text):
@@ -106,7 +117,7 @@ def _journal_by_cycle(limit: int) -> dict[int, dict]:
     entries = data.get("entries", []) if isinstance(data, dict) else []
     out: dict[int, dict] = {}
     for je in entries:
-        cn = _int_or(je.get("cycle"), None)
+        cn = _int_or(_cfield(je, "cycle"), None)
         if cn is not None:
             out[cn] = je
     return out
@@ -136,7 +147,7 @@ def _health_strip(now_utc):
 
     active_goals = [g for g in goals if g.get("status") in ("in_progress", "pending")]
     hb_age, hb_icon = heartbeat_freshness(state.get("last_heartbeat", "—"))
-    status = state.get("status", "unknown")
+    status = state.get("agent_status") or state.get("status", "unknown")
 
     out = [
         ui.kpis(
@@ -186,10 +197,10 @@ def _today_glance(now_utc):
     today_cats: dict[str, int] = {}
     today_types: dict[str, int] = {}
     for c in today_cycles:
-        cat = c.get("category", "")
+        cat = _cfield(c, "category", "")
         if cat:
             today_cats[cat] = today_cats.get(cat, 0) + 1
-        ctype = c.get("type", "unknown")
+        ctype = _cfield(c, "type", "unknown")
         today_types[ctype] = today_types.get(ctype, 0) + 1
 
     delta_str = (
@@ -240,9 +251,9 @@ def _today_glance(now_utc):
     journal_by_cycle = _journal_by_cycle(100)
     rows = []
     for c in sorted(today_cycles, key=lambda c: c.get("start", "")):
-        cn = c.get("cycle", "?")
-        ctype = c.get("type", "?")
-        cat = c.get("category", "")
+        cn = _cfield(c, "cycle", "?")
+        ctype = _cfield(c, "type", "?")
+        cat = _cfield(c, "category", "")
         status = _cstatus(c)
         je = journal_by_cycle.get(_int_or(cn), {})
         summary = (je.get("summary") or je.get("outcome") or c.get("summary") or "")[
@@ -442,7 +453,7 @@ def _goal_performance():
             items.append(
                 ui.md(
                     f"{icons.get(gstatus, '•')} **{ui.esc(content[:80])}** "
-                    f"`{ui.esc(gstatus)}` — {ui.esc(created)}"
+                    f"`{gstatus}` — {ui.esc(created)}"
                 )
             )
         out.append(ui.expander("Recent Goals", *items))
@@ -467,24 +478,24 @@ def _cycle_velocity():
     recent = sorted(completed, key=lambda c: c.get("start", ""), reverse=True)[:20]
     recent.reverse()  # chronological
     durs = [c["duration_seconds"] for c in recent]
-    cats = [str(c.get("cycle", "?")) for c in recent]
+    cats = [str(_cfield(c, "cycle", "?")) for c in recent]
 
     # One stacked series per cycle type → each bar is coloured by its type
     # and the chart legend doubles as the type legend.
     types = list(_TYPE_COLORS)
-    if any(c.get("type") not in _TYPE_COLORS for c in recent):
+    if any(_cfield(c, "type") not in _TYPE_COLORS for c in recent):
         types.append("other")
     series, colors = [], []
     for t in types:
         data = []
         for c in recent:
-            ct = c.get("type") if c.get("type") in _TYPE_COLORS else "other"
+            ct = _cfield(c, "type") if _cfield(c, "type") in _TYPE_COLORS else "other"
             data.append(round(float(c["duration_seconds"])) if ct == t else None)
         series.append({"name": t, "data": data})
         colors.append(_TYPE_COLORS.get(t, "--muted"))
 
-    evolve = [c["duration_seconds"] for c in recent if c.get("type") == "evolve"]
-    goal = [c["duration_seconds"] for c in recent if c.get("type") == "goal"]
+    evolve = [c["duration_seconds"] for c in recent if _cfield(c, "type") == "evolve"]
+    goal = [c["duration_seconds"] for c in recent if _cfield(c, "type") == "goal"]
     stats = [ui.metric("Avg Duration (all)", f"{round(sum(durs) / len(durs))}s")]
     stats.append(
         ui.metric("Avg Evolve", f"{round(sum(evolve) / len(evolve))}s")
@@ -520,7 +531,7 @@ def _improvements_list(show_n: int):
     cycles = [
         c
         for c in (load_cycles() or [])
-        if _cstatus(c) == "completed" and c.get("type") in ("evolve", "goal")
+        if _cstatus(c) == "completed" and _cfield(c, "type") in ("evolve", "goal")
     ]
     cycles.sort(key=lambda c: c.get("start", ""), reverse=True)
     cycles = cycles[:show_n]
@@ -529,9 +540,9 @@ def _improvements_list(show_n: int):
 
     out = []
     for c in cycles:
-        cycle_num = c.get("cycle", "?")
-        ctype = c.get("type", "evolve")
-        category = c.get("category", "")
+        cycle_num = _cfield(c, "cycle", "?")
+        ctype = _cfield(c, "type", "evolve")
+        category = _cfield(c, "category", "")
         start = str(c.get("start", ""))[:16].replace("T", " ")
         dur = c.get("duration_seconds")
         je = journal_by_cycle.get(_int_or(cycle_num), {})
@@ -592,17 +603,14 @@ def _improvements(sess):
 
 # ── Page ──────────────────────────────────────────────────────────────────
 def _guard(label, fn, *args):
-    try:
-        return fn(*args)
-    except Exception as exc:
-        return ui.error(f"**{label}** failed to render: {ui.esc(exc)}")
+    return ui.guard("Overview", label, fn, *args)
 
 
 def render(req, sess):
     now_utc = datetime.now(timezone.utc)
     return Div(
         _CSS,
-        ui.header("Agent Overview"),
+        ui.header("Overview"),
         ui.caption(
             "Suggestions, goal performance, evolution balance, and health — all in one place."
         ),

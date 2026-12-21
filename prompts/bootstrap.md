@@ -52,15 +52,15 @@ as the `BACKUP_ZIP` variable referenced throughout the skill. Skip or modify
 individual phases only if the preserved goal explicitly tells you to (and log
 what you skipped in the cycle-close summary).
 
-### Step 0.2b — Verify and Fix Streamlit Portal Health
+### Step 0.2b — Verify and Fix Portal Health
 
-After Recovery completes, you **must** verify that the Streamlit portal is fully functional and accessible. Since a migration restores files, dependencies, and configurations from another environment, conflicts or mismatches can easily break the Streamlit app, locking the user out of the agent portal.
+After Recovery completes, you **must** verify that the web portal is fully functional and accessible. Since a migration restores files, dependencies, and configurations from another environment, conflicts or mismatches can easily break the portal, locking the user out of the agent portal.
 
 Run the following checks and fix any issues before proceeding:
 
 1. **Verify local health endpoint and page content**:
    ```bash
-   curl -s http://localhost:8081/app/_stcore/health
+   curl -s http://localhost:8081/app/healthz
    curl -s http://localhost:8081/app/
    ```
    Confirm that the health endpoint returns `ok` and the home page returns HTML content.
@@ -69,7 +69,7 @@ Run the following checks and fix any issues before proceeding:
    ```bash
    uv run python scripts/app_check.py
    ```
-   This validates that `server.py` and all tab modules import correctly, render without exceptions, and can write successfully to the messages inbox.
+   This validates that `server.py`/`app/main.py` and all tab modules import correctly and render (full page, every tab and its lazily loaded fragments) without exceptions.
 
 3. **Resolve common portal issues**:
    * **Dependency/Import Errors**: If the check reports missing packages or import errors, verify that `pyproject.toml` and `uv.lock` were restored correctly and run:
@@ -81,9 +81,9 @@ Run the following checks and fix any issues before proceeding:
      ```bash
      uv run python scripts/service_manager.py status
      ```
-     Ensure both Streamlit and Caddy services are running. Check portal config `/agent/memory/portal_config.json` and Caddyfile settings.
+     Ensure both the portal (uvicorn) and Caddy are running. Check portal config `/agent/memory/portal_config.json` and Caddyfile settings.
 
-Do **not** proceed to Step 0.3 or close the cycle until the Streamlit portal is healthy and passes `scripts/app_check.py`.
+Do **not** proceed to Step 0.3 or close the cycle until the portal is healthy and passes `scripts/app_check.py`.
 
 ### Step 0.3 — Restore the preserved goal
 
@@ -178,23 +178,17 @@ that goal. Consider:
 
 Pick ONE high-impact improvement that directly serves the goal. Do it well.
 
-**Always update the Streamlit page emoji** in `server.py` to one that best
-reflects the agent's character for this goal. Replace the `page_icon` value
-in the `st.set_page_config(...)` call (and the `page_title` if a new title
-fits better):
+**Always update the portal emoji and title** in `app/main.py` to ones that best
+reflect the agent's character for this goal. Edit the two constants near the
+top of the file (the emoji is used as the browser-tab favicon and sidebar logo):
 
 ```python
-# ── Page config (must be first Streamlit call) ────────────────
-st.set_page_config(
-    page_title="Autonomous AI Agent",  # ← pick a title that best reflects the agent's character. If you are given a name in the bootstrap goal, the title must include it.
-    page_icon="🚀",  # ← pick a fresh emoji that fits this agent's character. If you are given an emoji in the bootstrap goal, you must use it here.
-    layout="wide",
-    initial_sidebar_state="collapsed",
-)
+PORTAL_TITLE = "Autonomous AI Agent"  # ← pick a title that best reflects the agent's character. If you are given a name in the bootstrap goal, the title must include it.
+PORTAL_ICON = "🚀"  # ← pick a fresh emoji that fits this agent's character. If you are given an emoji in the bootstrap goal, you must use it here.
 ```
 
 **Always update the portal theme** to match the agent's character for this
-goal. The default theme (`base = "dark"` only) is a placeholder — replace it
+goal. The default palette (dark, Nord-frost accent) is a placeholder — replace it
 with a deliberate choice that reinforces the goal's tone.
 
 > **Skip this entire sub-step if you reached this point from migration
@@ -207,23 +201,21 @@ with a deliberate choice that reinforces the goal's tone.
 How to choose:
 
 1. Infer the desired tone from the first goal — e.g. a trading agent → high-
-   contrast/Stripe/Snowflake; a creative writing assistant → Solarized-Light
-   or a warm custom palette; a security tool → Dracula or Nord; a brand-
-   specific agent → a custom theme using the brand's primary color.
+   contrast palette; a creative writing assistant → a warm light palette; a
+   security tool → a Dracula- or Nord-like dark palette; a brand-specific
+   agent → a custom palette using the brand's primary color.
 2. Use the `change-portal-theme` skill at `skills/change-portal-theme/SKILL.md`
-   for the exact mechanics. It documents the option reference and the eight
-   bundled presets at `skills/developing-with-streamlit/templates/themes/`
-   (`dracula`, `github`, `minimal`, `nord`, `snowflake`, `solarized-light`,
-   `spotify`, `stripe`).
-3. Edit **only** the `[theme]` block (and `[[theme.fontFaces]]` if needed) in
-   `.streamlit/config.toml`. Leave `[server]` and `[browser]` untouched.
+   for the exact mechanics.
+3. Edit **only** the design tokens in the `:root { ... }` block at the top of
+   `app/static/style.css` (colours, fonts, radii). Do not hard-code colours
+   anywhere else — every component reads these tokens.
 4. If the goal explicitly names a brand, color, or aesthetic, honor it
    directly instead of picking a preset.
-5. `git add .streamlit/config.toml` after the edit (Step 3 covers
+5. `git add app/static/style.css` after the edit (Step 3 covers
    git-tracking).
 
-If `[[theme.fontFaces]]` is added, the portal must be restarted for the new
-font face to load — see the `change-portal-theme` skill's checklist.
+If you switch the font family, also update the Google Fonts `Link` in the
+`hdrs` tuple of `app/main.py` — see the `change-portal-theme` skill's checklist.
 
 ## Step 3: Execute
 

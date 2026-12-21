@@ -7,7 +7,7 @@ description: Headless portal render check — imports the FastHTML portal in-pro
 
 **Path:** `scripts/app_check.py`
 
-Imports `server.py` → `app/main.py` in-process and requests `/app/healthz`, `/app/` and `/app/tab/<slug>` for every entry in `TAB_REGISTRY`. Any module import failure, non-200 response or inline "encountered an error" box counts as a failure. Detects errors the HTTP health endpoint cannot catch.
+Imports `server.py` → `app/main.py` in-process and requests `/app/healthz`, `/app/` and `/app/tab/<slug>` for every entry in `TAB_REGISTRY`, plus every lazily loaded fragment they reference (`hx-get` with a `load` trigger or a lazy expander; `chat/*` and `email/*` are skipped). Any module import failure, non-200 response or inline crash box (`<div class="tab-error"`) counts as a failure; `-v` lists the fragments fetched. Detects errors the HTTP health endpoint cannot catch.
 
 ## Arguments
 

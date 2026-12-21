@@ -1,4 +1,5 @@
-"""Tab: System — health, run-script, tab errors, validation, memory files, scripts, cycle logs.
+"""Tab: System — health, metrics collector, token usage, run-script, tab errors,
+validation, memory files, scripts, cycle logs.
 
 Layout: System Health renders inline (cheap /proc reads); every other panel
 loads as an HTMX fragment from ``system/sec/<key>`` so a slow or failing
@@ -34,15 +35,11 @@ from app.data import (
     run_script,
 )
 from app.data.system_tab_data import (
-    MEMORY_AGE_CRIT_HOURS,
-    MEMORY_AGE_WARN_HOURS,
-    MEMORY_SIZE_CRIT_KB,
-    MEMORY_SIZE_WARN_KB,
+    MEMORY_FILE_LABELS,
     clear_tab_errors,
-    memory_files_health,
     read_cycle_log_head,
 )
-from app.shared import LOGS_DIR, MEMORY_DIR, SCRIPTS_DIR
+from app.shared import LOGS_DIR, MEMORY_DIR, SCRIPTS_DIR, parse_dt
 
 _CATEGORY_ORDER = [
     "Cycle Management",
@@ -683,23 +680,253 @@ def _sec_validation():
 _HEALTH_ICONS = {"ok": "🟢", "warn": "🟡", "crit": "🔴"}
 
 
-def _level_cls(value: float, warn: float, crit: float) -> str:
-    if value >= crit:
-        return "tone-text-danger"
-    if value >= warn:
-        return "tone-text-warning"
-    return "muted"
+_HEALTH_TONE = {"ok": "muted", "warn": "tone-text-warning", "crit": "tone-text-danger"}
+
+# Labels for memory files the PR-era table did not know about.
+_MEMORY_FILE_LABELS = {
+    **MEMORY_FILE_LABELS,
+    "journal_archive.json": ("Journal (archive)", "Archived older journal entries"),
+}
+
+_METRICS_UNAVAILABLE = (
+    "Metrics store unavailable — run `uv run python scripts/metrics_db.py "
+    "--rebuild`, or check that the `metrics_daemon` service is running."
+)
 
 
+def _format_tokens(n) -> str:
+    """Compact token count: 812, 44.1K, 4.63M."""
+    n = n or 0
+    if n < 1000:
+        return str(int(n))
+    if n < 1_000_000:
+        return f"{n / 1000:.1f}K"
+    return f"{n / 1_000_000:.2f}M"
+
+
+def _format_age(age_hours) -> str:
+    """Human-readable 'time since last write' for a memory file."""
+    try:
+        age_hours = float(age_hours)
+    except (TypeError, ValueError):
+        return "?"
+    if age_hours < 1:
+        return f"{int(age_hours * 60)}m ago"
+    if age_hours < 24:
+        return f"{age_hours:.1f}h ago"
+    return f"{age_hours / 24:.1f}d ago"
+
+
+# ── Metrics collector health ──────────────────────────────────────────────
+def _sec_collector():
+    """Collector freshness and per-handler state.
+
+    Without this, a handler that fails to import, is rejected for a table
+    clash, or raises is invisible: its tables are simply empty, and a panel
+    renders "0" as a fact.
+    """
+    from app.data.metrics import built_at, load_handler_status
+
+    stamp = built_at()
+    handlers = load_handler_status()
+    if not stamp and not handlers:
+        return ui.warning(_METRICS_UNAVAILABLE)
+
+    out = []
+    for handler in handlers:
+        if not handler.get("ok"):
+            out.append(
+                ui.warning(
+                    f"Metrics handler `{_esc(handler.get('name'))}` failed: "
+                    f"{_esc(handler.get('error'))}"
+                )
+            )
+    if stamp:
+        collected = ", ".join(
+            f"{h.get('name')} ({h.get('state') or '?'})" for h in handlers
+        )
+        age = ""
+        parsed = parse_dt(stamp)
+        if parsed is not None:
+            minutes = int((datetime.now(timezone.utc) - parsed).total_seconds() // 60)
+            # The daemon polls every 5 minutes; well past that means it is down.
+            age = f" ({minutes}m ago)" if minutes >= 0 else ""
+            if minutes > 30:
+                out.append(
+                    ui.warning(
+                        f"Metrics store last built {minutes}m ago — the "
+                        "`metrics_daemon` service may not be running."
+                    )
+                )
+        out.append(
+            ui.caption(
+                _esc(
+                    f"Metrics collected {str(stamp)[:16].replace('T', ' ')} UTC{age}"
+                    + (f" · handlers: {collected}" if collected else " · no handlers")
+                )
+            )
+        )
+    return Div(*out)
+
+
+# ── Token usage ───────────────────────────────────────────────────────────
+def _metric_sub(label, value, sub):
+    """Metric card with a visible caption line under it."""
+    return Div(ui.metric(label, value), ui.caption(ui.esc(sub)))
+
+
+def _sec_usage():
+    """Token usage parsed from cycle transcripts by services/metrics/usage.py."""
+    from app.data.metrics import (
+        load_handler_status,
+        load_usage_daily,
+        load_usage_totals,
+    )
+
+    out = []
+    # Only this panel's handler; every other handler is covered by the
+    # collector-health strip.
+    for handler in load_handler_status():
+        if handler.get("name") == "usage" and not handler.get("ok"):
+            out.append(
+                ui.warning(
+                    f"Usage metrics handler failed: {_esc(handler.get('error'))}"
+                )
+            )
+
+    totals = load_usage_totals()
+    if not totals["available"] or not totals["transcripts"]:
+        out.append(
+            ui.caption(
+                "No usage data yet — the `usage` handler collects it from "
+                "`/agent/memory/transcripts/` on the next metrics build."
+            )
+        )
+        return Div(*out)
+
+    if totals.get("pending"):
+        out.append(
+            ui.info(
+                f"Backfilling — {totals['pending']} transcript(s) still to read. "
+                "The numbers below cover what has been processed so far and will "
+                "fill in over the next few collector runs."
+            )
+        )
+
+    models = ", ".join(str(m) for m in totals["models"])
+    collected = totals.get("collected_at") or ""
+    out.append(
+        ui.caption(
+            _esc(
+                f"Deduplicated API responses across the last {totals['transcripts']} "
+                f"cycle transcript(s){' · ' + models if models else ''}"
+                # The handler collects on its own interval, not the daemon's.
+                + (
+                    f" · collected {str(collected)[:16].replace('T', ' ')} UTC"
+                    if collected
+                    else ""
+                )
+            )
+        )
+    )
+    out.append(
+        ui.kpis(
+            _metric_sub(
+                "Total Tokens",
+                _format_tokens(totals["total_tokens"]),
+                f"{totals['requests']} requests",
+            ),
+            ui.metric("Output", _format_tokens(totals["output_tokens"])),
+            _metric_sub(
+                "Cache Read",
+                _format_tokens(totals["cache_read_input_tokens"]),
+                "billed at a discount",
+            ),
+            _metric_sub(
+                "Cache Write",
+                _format_tokens(totals["cache_creation_input_tokens"]),
+                f"input {_format_tokens(totals['input_tokens'])}",
+            ),
+        )
+    )
+
+    daily = load_usage_daily(limit=14)
+    if daily:
+        # Per-day bars, oldest first so the chart reads left-to-right in time.
+        rows = list(reversed(daily))
+        out.append(
+            ui.bar_chart(
+                [
+                    {
+                        "name": "Total tokens",
+                        "data": [int(r.get("total_tokens") or 0) for r in rows],
+                    }
+                ],
+                categories=[str(r.get("day") or "")[5:] for r in rows],
+                colors=["--accent"],
+                y_format="k",
+                height=200,
+            )
+        )
+        out.append(
+            ui.mini_table(
+                ["Day", "Requests", "Cycles", "Input", "Output", "Cache read", "Total"],
+                [
+                    [
+                        str(r.get("day") or ""),
+                        int(r.get("requests") or 0),
+                        int(r.get("cycles") or 0),
+                        _format_tokens(r.get("input_tokens")),
+                        _format_tokens(r.get("output_tokens")),
+                        _format_tokens(r.get("cache_read_input_tokens")),
+                        _format_tokens(r.get("total_tokens")),
+                    ]
+                    for r in daily
+                ],
+                align=["l", "r", "r", "r", "r", "r", "r"],
+            )
+        )
+        out.append(
+            ui.caption(f"Total tokens per day — last {len(rows)} day(s) with activity")
+        )
+    return Div(*out)
+
+
+# ── Memory files health ───────────────────────────────────────────────────
 def _sec_memfiles():
-    data = memory_files_health()
-    if data is None:
-        return ui.error(f"Could not read {MEMORY_DIR}/ directory.")
+    """Health table for all JSON files in the memory dir.
+
+    Sizes, ages, entry counts and the ok/warn/crit grading are pre-computed by
+    scripts/metrics_db.py — deriving them here meant an os.listdir + os.stat +
+    full json.load of every file on every render.
+    """
+    from app.data.metrics import load_memory_file_health
+
+    data = load_memory_file_health()
     rows = data["rows"]
+    if not data["available"]:
+        return ui.warning(
+            "Metrics store unavailable — memory-file health cannot be shown. "
+            "Run `uv run python scripts/metrics_db.py --rebuild`, or check that "
+            "the `metrics_daemon` service is running."
+        )
     if not rows:
         return ui.caption(f"No JSON files found in {MEMORY_DIR}/.")
-    warn_count, crit_count = data["warn"], data["crit"]
-    ok_count = len(rows) - warn_count - crit_count
+
+    for r in rows:
+        label, desc = _MEMORY_FILE_LABELS.get(
+            r["fname"], (r["fname"].replace(".json", ""), "")
+        )
+        r["label"], r["desc"] = label, desc
+        r["age_str"] = _format_age(r.get("age_hours"))
+        count = r.get("entry_count")
+        r["entry_str"] = (
+            f"{count} {r.get('entry_kind') or 'entries'}"
+            if count is not None
+            else (r.get("entry_kind") or "?")
+        )
+
+    warn_count, crit_count, ok_count = data["warn"], data["crit"], data["ok"]
     color = "🟢" if ok_count == len(rows) else ("🔴" if crit_count else "🟡")
     issues_n = warn_count + crit_count
     out = [
@@ -717,25 +944,27 @@ def _sec_memfiles():
             ),
         )
     ]
+    # Sizes and ages are frozen at collection time — surface when that was, so
+    # a stopped collector is visible rather than silently showing stale ages.
+    if data.get("built_at"):
+        out.append(
+            ui.caption(f"Collected {str(data['built_at'])[:16].replace('T', ' ')} UTC")
+        )
     table_rows = []
     for r in rows:
         table_rows.append(
             [
-                _HEALTH_ICONS[r["health"]],
+                _HEALTH_ICONS.get(r.get("health"), "🟢"),
                 Code(r["fname"]),
                 Span(r["label"], cls="muted"),
                 Span(
-                    f"{r['size_kb']:.1f} KB",
-                    cls=_level_cls(
-                        r["size_kb"], MEMORY_SIZE_WARN_KB, MEMORY_SIZE_CRIT_KB
-                    ),
+                    f"{float(r.get('size_kb') or 0):.1f} KB",
+                    cls=_HEALTH_TONE.get(r.get("size_health"), "muted"),
                 ),
-                Span(r["entry_count"], cls="muted"),
+                Span(r["entry_str"], cls="muted"),
                 Span(
                     r["age_str"],
-                    cls=_level_cls(
-                        r["age_hours"], MEMORY_AGE_WARN_HOURS, MEMORY_AGE_CRIT_HOURS
-                    ),
+                    cls=_HEALTH_TONE.get(r.get("age_health"), "muted"),
                 ),
             ]
         )
@@ -747,14 +976,14 @@ def _sec_memfiles():
         )
     )
     for r in rows:
-        if r["health"] == "ok":
+        if r.get("health", "ok") == "ok":
             continue
         reasons = []
-        if r["size_warn"]:
-            reasons.append(f"large ({r['size_kb']:.0f} KB)")
-        if r["age_warn"]:
+        if r.get("size_health", "ok") != "ok":
+            reasons.append(f"large ({float(r.get('size_kb') or 0):.0f} KB)")
+        if r.get("age_health", "ok") != "ok":
             reasons.append(f"stale ({r['age_str']})")
-        msg = f"{_HEALTH_ICONS[r['health']]} **{_esc(r['fname'])}** — {', '.join(reasons)}."
+        msg = f"{_HEALTH_ICONS.get(r.get('health'), '🟡')} **{_esc(r['fname'])}** — {', '.join(reasons)}."
         if r["desc"]:
             msg += f" {_esc(r['desc'])}."
         out.append(ui.warning(msg))
@@ -841,6 +1070,8 @@ def _sec_cyclelogs():
 # ── Layout ────────────────────────────────────────────────────────────────
 _SECTIONS = {
     "health": _sec_health,
+    "collector": _sec_collector,
+    "usage": _sec_usage,
     "runscript": _sec_runscript,
     "errors": _sec_errors,
     "validation": _sec_validation,
@@ -854,15 +1085,7 @@ def _section_body(key: str):
     fn = _SECTIONS.get(key)
     if fn is None:
         return ui.error(f"Unknown section: {_esc(key)}")
-    try:
-        return fn()
-    except Exception as exc:
-        import traceback
-
-        return Div(
-            ui.error(f"Section **{_esc(key)}** failed to render: {_esc(exc)}"),
-            ui.expander("Error details", ui.code(traceback.format_exc(), "python")),
-        )
+    return ui.guard("System", f"Section {key}", fn)
 
 
 def _lazy(key: str):
@@ -873,6 +1096,8 @@ def render(req, sess):
     return Div(
         _CSS,
         ui.section("System Health", Div(_section_body("health"), id="sys-health")),
+        _lazy("collector"),
+        ui.section("Token Usage", _lazy("usage")),
         ui.lazy_expander("Run Script", "system/sec/runscript"),
         ui.section("Tab Crash Errors", _lazy("errors")),
         ui.section("Memory Validation", _lazy("validation")),

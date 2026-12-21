@@ -50,7 +50,7 @@ app/
   chat.py          — Chat interface (drawer pane, persistent async Claude SDK)
   glance.py        — Quick Glance dashboard (drawer pane, Goals/Inbox/Outbox summary)
   commands_tab.py  — Command Center tab (PROTECTED — do NOT modify)
-  memory_tab.py    — Memory tab (journal, logs, goals, memory files, search)
+  memory_tab.py    — Memory tab (journal, logs, goals, memory files)
   system_tab.py    — System tab (health, diagnostics, scripts)
   services_tab.py  — Services & Cron tab (service management, scheduled tasks)
   overview_tab.py  — Overview tab (activity, goal stats, evolution balance)
@@ -72,8 +72,8 @@ app/
     workspace.py   — load_workspace_files, read_workspace_file
     system.py      — load_errors, load_system_info, load_validate, load_plugins, load_scheduled_tasks
     script.py      — load_scripts
-    search.py      — search (full-text across all sources)
     suggest.py     — load_suggest (ranked action suggestions)
+    metrics.py     — read-only SELECTs on the metrics-daemon DuckDB store (pre-computed metric_* tables)
     write.py       — All write operations (14 functions)
 ```
 
@@ -89,7 +89,7 @@ status card), the **main column** (topbar, KPI header strip, active tab body in 
 
 ### Tab Registry (TAB_REGISTRY in app/main.py)
 
-8 tabs in 2 groups. Each entry is `(label, module name under app/, display_name, group, slug)`. The sidebar
+9 tabs in 2 groups. Each entry is `(label, module name under app/, display_name, group, slug)`. The sidebar
 lists tabs under their group heading; clicking one swaps the main column via HTMX (`nav?tab=<slug>`) and
 pushes `?tab=<slug>` to the URL so tabs are bookmarkable. `GET /app/tab/<slug>` returns just a tab body.
 
@@ -202,7 +202,6 @@ Most data loading uses **mtime-based caching** (re-reads only when the source fi
 | `read_memory_file(filename)` | `memory.py` | per-file mtime |
 | `load_workspace_files()` | `workspace.py` | workspace dir mtime |
 | `read_workspace_file(path)` | `workspace.py` | per-file mtime |
-| `search(query)` | `search.py` | multi-file mtime tuple (journal, archive, goals, cycles, history) |
 | `load_suggest()` | `suggest.py` | multi-file mtimes + workspace dir + date bucket |
 
 #### Read Functions — TTL-based (OS resources; no source file to mtime-check)

@@ -7,7 +7,7 @@ Overview metrics once, and stores both the raw rows and the pre-computed metric
 tables in /agent/memory/metrics.duckdb.
 
 The portal (app/data/metrics.py) only ever runs `SELECT * FROM metric_*` against
-this file — no metric is ever computed during a Streamlit render.
+this file — no metric is ever computed during a portal render.
 
 Concurrency
 -----------

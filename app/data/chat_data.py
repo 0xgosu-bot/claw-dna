@@ -26,10 +26,42 @@ from claude_agent_sdk.types import StreamEvent
 from app.data._cache import _cache_clear_all, _mfile_cache
 from app.shared import (
     AGENT_DIR,
-    CHAT_HISTORY_PATH,
+    MEMORY_DIR,
     PORTAL_CONFIG_PATH,
     _write_json_atomic,
 )
+
+# The portal is the "main" chat surface of the unified per-surface chat layout
+# shared with the internal-agent daemon (see services/shared.py CHAT_DIR):
+#     <memory>/chat/main/{chat_history.json, chat_history_archive.json, main.session}
+# Paths are derived from MEMORY_DIR (not services.shared.CHAT_DIR, which is
+# hard-coded to /agent) so the AGENT_DIR sandbox override keeps working.
+PORTAL_CHAT_NAME = "main"
+CHAT_DIR = f"{MEMORY_DIR}/chat/{PORTAL_CHAT_NAME}"
+CHAT_HISTORY_PATH = f"{CHAT_DIR}/chat_history.json"
+
+
+def _migrate_legacy_chat_layout() -> None:
+    """Move legacy chat files (memory/chat_history.json, chat_meta.json, ...)
+    into the unified layout. Idempotent (sentinel-guarded) and only meaningful
+    against the real /agent tree, which is the only one services.shared knows."""
+    if MEMORY_DIR != "/agent/memory":
+        return
+    try:
+        import sys
+
+        services_dir = str(Path(__file__).resolve().parent.parent.parent / "services")
+        if services_dir not in sys.path:
+            sys.path.insert(0, services_dir)
+        from shared import ensure_chat_dir, migrate_chat_layout
+
+        migrate_chat_layout()
+        ensure_chat_dir(PORTAL_CHAT_NAME)
+    except Exception as exc:  # non-fatal: the daemon retries the migration
+        print(f"[portal] chat layout migration skipped: {exc}", flush=True)
+
+
+_migrate_legacy_chat_layout()
 
 SYSTEM_MD = Path(f"{AGENT_DIR}/system.md")
 CONSTITUTION_MD = Path(f"{AGENT_DIR}/constitution.md")
@@ -107,6 +139,7 @@ def load_chat_history() -> list:
 
 def save_chat_history(messages: list) -> None:
     """Persist chat messages to disk (capped at MAX_CHAT_HISTORY)."""
+    Path(CHAT_DIR).mkdir(parents=True, exist_ok=True)
     _write_json_atomic(CHAT_HISTORY_PATH, messages[-MAX_CHAT_HISTORY:], indent=2)
     _cache_clear_all()
 
@@ -119,6 +152,62 @@ def append_chat_message(role: str, content: str) -> list:
     return msgs
 
 
+# ── Chat SDK session id (survives portal reloads) ──────────────
+# Bare-string sidecar, same format services.shared.load_session_id/save_session_id use.
+CHAT_SESSION_PATH = f"{CHAT_DIR}/{PORTAL_CHAT_NAME}.session"
+
+
+def load_chat_session_id() -> str | None:
+    """Return the persisted Claude SDK session id of the Chat pane (or None)."""
+    try:
+        sid = Path(CHAT_SESSION_PATH).read_text().strip()
+    except OSError:
+        return None
+    return sid or None
+
+
+def save_chat_session_id(session_id: str | None) -> None:
+    """Persist (or clear, with None) the Chat pane's SDK session id atomically."""
+    sid = (session_id or "").strip()
+    if (sid or None) == load_chat_session_id():
+        return
+    target = Path(CHAT_SESSION_PATH)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.tmp")
+    tmp.write_text(sid)
+    tmp.replace(target)
+
+
+def _sdk_option_kwargs() -> dict:
+    """Model / effort / buffer overrides for the Chat pane's SDK session.
+
+    Model and effort come from portal_config.json (``chat_model`` /
+    ``chat_effort``, normalized by ``load_chat_sdk_settings``); the effort and
+    buffer-size options are only passed when the installed SDK supports them
+    (probed by the services.shared helpers the internal-agent daemon uses).
+    Never raises: a bad config degrades to the SDK defaults.
+    """
+    try:
+        import sys
+
+        services_dir = str(Path(__file__).resolve().parent.parent.parent / "services")
+        if services_dir not in sys.path:
+            sys.path.insert(0, services_dir)
+        from shared import sdk_buffer_size_kwargs, sdk_effort_kwargs
+
+        from app.data.state import load_chat_sdk_settings
+
+        settings = load_chat_sdk_settings() or {}
+        kwargs = dict(sdk_buffer_size_kwargs(ClaudeAgentOptions))
+        kwargs.update(sdk_effort_kwargs(ClaudeAgentOptions, settings.get("effort")))
+        if settings.get("model"):
+            kwargs["model"] = settings["model"]
+        return kwargs
+    except Exception as exc:
+        print(f"[portal] chat SDK overrides skipped: {exc}", flush=True)
+        return {}
+
+
 class ClaudeChat:
     """Sync adapter for claude-agent-sdk.
 
@@ -129,7 +218,8 @@ class ClaudeChat:
     - submit(prompt) — non-blocking, starts background streaming
     - poll()         — non-blocking, drains available typed events from the queue
     - is_streaming() — True while a submit() is in progress
-    - is_alive()     — True if the background thread is running
+    - is_alive()     — True if the background thread and the ``claude``
+                       subprocess are both running
     - close()        — disconnect and stop
     """
 
@@ -184,6 +274,7 @@ class ClaudeChat:
     async def _connect(self) -> None:
         """Create and connect the SDK client."""
         options = ClaudeAgentOptions(
+            **_sdk_option_kwargs(),
             system_prompt=build_system_prompt(self._chat_history),
             permission_mode="bypassPermissions",
             include_partial_messages=True,
@@ -348,8 +439,33 @@ class ClaudeChat:
         return not self._done_event.is_set()
 
     def is_alive(self) -> bool:
-        """Return True if the background thread is still running."""
-        return self._thread.is_alive()
+        """True while the background thread AND the ``claude`` CLI subprocess run.
+
+        The adapter thread outlives a killed subprocess (e.g. OOM), so the
+        thread alone is not a liveness signal. The SDK does not expose the
+        process publicly; peek at the subprocess transport defensively and
+        treat an unknown layout as alive (the stream error path still drops
+        the client).
+        """
+        if not self._thread.is_alive():
+            return False
+        return self._subprocess_alive()
+
+    def _subprocess_alive(self) -> bool:
+        transport = getattr(self._sdk, "_transport", None)
+        if transport is None:
+            # Connected clients always have a transport; None = disconnected.
+            return self._sdk is None or not self._ready.is_set()
+        is_ready = getattr(transport, "is_ready", None)
+        try:
+            if callable(is_ready) and not is_ready():
+                return False
+        except Exception:
+            pass
+        process = getattr(transport, "_process", None)
+        if process is None:
+            return True
+        return getattr(process, "returncode", None) is None
 
     @property
     def is_closed(self) -> bool:

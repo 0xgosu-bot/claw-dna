@@ -8,7 +8,7 @@ your outbox; alert the user immediately on any critical issue.
 ## 1. Local health
 
 Run the fast automated probes first — they cover the portal process, ports,
-and Streamlit health endpoint:
+and the portal health endpoint (`/app/healthz`):
 
 ```bash
 bash /agent/scripts/health_check.sh --retries 2 --delay 2
@@ -66,7 +66,7 @@ For every anomaly collected in steps 1–2, decide:
   auth-protected), `warning` (degraded but functional, e.g. high resource
   usage, stale non-essential heartbeat, public hostname unset), or `info`
   (transient blip already recovered, or expected downtime during active DNA update).
-- **Component** — portal app (Streamlit on 8081), Caddy gateway (8080),
+- **Component** — portal app (FastHTML/uvicorn on 8081), Caddy gateway (8080),
   webhook_receiver, scheduler_daemon, memory/state files, external network,
   or other.
 - **Likely root cause** — based on logs and probe output, not guesswork:

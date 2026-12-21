@@ -1,18 +1,15 @@
 """Tests for app/agents_tab.py — pure helpers + action handlers.
 
-Streamlit-rendering helpers (`_render_chat`, `_render_inbox`, ...) are
-not exercised here; they call into Streamlit primitives that require
-a running session. We unit-test the data loaders and the side-effecting
-action handlers (`_handle_send_message`, `_handle_clear_flag`) through
-their non-UI surface, and rely on `scripts/app_check.py` for full-render
-smoke testing.
+The data loaders and the side-effecting action handlers
+(`_handle_send_message`, `_handle_clear_flag`, which return a
+``(level, message)`` tuple) are unit-tested here; a TestClient smoke test
+at the bottom renders the tab and drives its HTMX routes end to end.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest import mock
 
 import pytest
 
@@ -30,9 +27,7 @@ def patch_agents_tab(monkeypatch, agent_root: Path, patch_shared_paths):
     monkeypatch.setattr(
         at, "_SERVER_ERRORS_FILE", agent_root / "memory" / "server_errors.json"
     )
-    monkeypatch.setattr(
-        at, "GOALS_PATH", str(agent_root / "memory" / "goal.json")
-    )
+    monkeypatch.setattr(at, "GOALS_PATH", str(agent_root / "memory" / "goal.json"))
     # Chat helpers come from `services.shared` — redirect CHAT_DIR there
     # so the unified /agent/memory/chat/<name>/ layout points at agent_root.
     monkeypatch.setattr(patch_shared_paths, "CHAT_DIR", agent_root / "memory" / "chat")
@@ -201,23 +196,13 @@ def test_synthesize_external_chat_concatenates_subject_into_content(
 # ── _handle_send_message ────────────────────────────────────────────────
 
 
-def _stub_st(monkeypatch, at):
-    """Replace the Streamlit primitives the action handlers call so the
-    unit test doesn't need a live Streamlit session.
-    """
-    fake_st = mock.MagicMock()
-    monkeypatch.setattr(at, "st", fake_st)
-    return fake_st
-
-
-def test_send_message_writes_envelope_with_correct_shape(patch_agents_tab, monkeypatch):
+def test_send_message_writes_envelope_with_correct_shape(patch_agents_tab):
     at = patch_agents_tab
-    fake_st = _stub_st(monkeypatch, at)
 
     inbox = at._BASE / "messages" / "internal" / "planner" / "inbox.json"
     agent = {"type": "internal", "name": "planner", "inbox": str(inbox)}
 
-    at._handle_send_message(agent, subject="Hi", content="Hello there")
+    level, msg = at._handle_send_message(agent, subject="Hi", content="Hello there")
 
     assert inbox.exists()
     items = json.loads(inbox.read_text())
@@ -235,56 +220,52 @@ def test_send_message_writes_envelope_with_correct_shape(patch_agents_tab, monke
     assert env["id"]  # non-empty uuid
     assert env["timestamp"]
     assert env["received_at"]  # stamped by write_to_inbox
-    fake_st.success.assert_called_once()
-    fake_st.error.assert_not_called()
+    assert level == "success", msg
 
 
-def test_send_message_rejects_empty_content(patch_agents_tab, monkeypatch):
+def test_send_message_rejects_empty_content(patch_agents_tab, tmp_path):
     at = patch_agents_tab
-    fake_st = _stub_st(monkeypatch, at)
-    agent = {"type": "internal", "name": "planner", "inbox": "/tmp/no.json"}
-    at._handle_send_message(agent, subject="", content="   ")
-    fake_st.warning.assert_called_once()
+    inbox = tmp_path / "no.json"
+    agent = {"type": "internal", "name": "planner", "inbox": str(inbox)}
+    level, _ = at._handle_send_message(agent, subject="", content="   ")
+    assert level == "warning"
+    assert not inbox.exists()
 
 
-def test_send_message_handles_missing_inbox_field(patch_agents_tab, monkeypatch):
+def test_send_message_handles_missing_inbox_field(patch_agents_tab):
     at = patch_agents_tab
-    fake_st = _stub_st(monkeypatch, at)
-    at._handle_send_message(
+    level, _ = at._handle_send_message(
         {"type": "internal", "name": "planner"}, subject="", content="x"
     )
-    fake_st.error.assert_called_once()
+    assert level == "error"
 
 
 # ── _handle_clear_flag ──────────────────────────────────────────────────
 
 
-def test_clear_flag_sets_control_in_agents_json(patch_agents_tab, monkeypatch):
+def test_clear_flag_sets_control_in_agents_json(patch_agents_tab):
     at = patch_agents_tab
-    fake_st = _stub_st(monkeypatch, at)
     _seed_agents(at, [{"type": "internal", "name": "planner", "status": "online"}])
 
-    at._handle_clear_flag("planner", at.AGENT_CONTROL_CLEAR_CHAT, "chat")
+    level, _ = at._handle_clear_flag("planner", at.AGENT_CONTROL_CLEAR_CHAT, "chat")
 
     agents = json.loads(at._AGENTS_FILE.read_text())
     assert agents[0]["control"][at.AGENT_CONTROL_CLEAR_CHAT] is True
-    fake_st.success.assert_called_once()
+    assert level == "success"
 
 
-def test_clear_flag_unknown_agent_warns(patch_agents_tab, monkeypatch):
+def test_clear_flag_unknown_agent_warns(patch_agents_tab):
     at = patch_agents_tab
-    fake_st = _stub_st(monkeypatch, at)
     _seed_agents(at, [{"type": "internal", "name": "planner", "status": "online"}])
-    at._handle_clear_flag("ghost", at.AGENT_CONTROL_CLEAR_SESSION, "session")
-    fake_st.warning.assert_called_once()
+    level, _ = at._handle_clear_flag("ghost", at.AGENT_CONTROL_CLEAR_SESSION, "session")
+    assert level == "warning"
     # Real agent untouched.
     agents = json.loads(at._AGENTS_FILE.read_text())
     assert "control" not in agents[0]
 
 
-def test_clear_flag_preserves_unrelated_control_keys(patch_agents_tab, monkeypatch):
+def test_clear_flag_preserves_unrelated_control_keys(patch_agents_tab):
     at = patch_agents_tab
-    _stub_st(monkeypatch, at)
     _seed_agents(
         at,
         [
@@ -417,82 +398,91 @@ def _seed_goals(at_mod, goals):
 
 def test_load_agent_goals_filters_by_delegated_to_name(patch_agents_tab):
     at = patch_agents_tab
-    _seed_goals(at, [
-        {
-            "id": "g1",
-            "goal": "do A",
-            "status": "pending",
-            "delegated_to": {"name": "planner", "type": "internal"},
-        },
-        {
-            "id": "g2",
-            "goal": "do B",
-            "status": "pending",
-            "delegated_to": {"name": "other-agent", "type": "internal"},
-        },
-        {
-            "id": "g3",
-            "goal": "do C",
-            "status": "pending",
-            "delegated_to": {"name": "planner", "type": "internal"},
-        },
-    ])
+    _seed_goals(
+        at,
+        [
+            {
+                "id": "g1",
+                "goal": "do A",
+                "status": "pending",
+                "delegated_to": {"name": "planner", "type": "internal"},
+            },
+            {
+                "id": "g2",
+                "goal": "do B",
+                "status": "pending",
+                "delegated_to": {"name": "other-agent", "type": "internal"},
+            },
+            {
+                "id": "g3",
+                "goal": "do C",
+                "status": "pending",
+                "delegated_to": {"name": "planner", "type": "internal"},
+            },
+        ],
+    )
     out = at._load_agent_goals("planner")
     assert [g["id"] for g in out] == ["g1", "g3"]
 
 
 def test_load_agent_goals_ignores_non_dict_delegated_to(patch_agents_tab):
     at = patch_agents_tab
-    _seed_goals(at, [
-        {
-            "id": "g1",
-            "goal": "do A",
-            "status": "pending",
-            "delegated_to": "planner",  # string, not dict
-        },
-        {
-            "id": "g2",
-            "goal": "do B",
-            "status": "pending",
-            "delegated_to": {"name": "planner", "type": "internal"},
-        },
-    ])
+    _seed_goals(
+        at,
+        [
+            {
+                "id": "g1",
+                "goal": "do A",
+                "status": "pending",
+                "delegated_to": "planner",  # string, not dict
+            },
+            {
+                "id": "g2",
+                "goal": "do B",
+                "status": "pending",
+                "delegated_to": {"name": "planner", "type": "internal"},
+            },
+        ],
+    )
     out = at._load_agent_goals("planner")
     assert [g["id"] for g in out] == ["g2"]
 
 
 def test_load_agent_goals_sorts_by_status_then_created_at(patch_agents_tab):
     at = patch_agents_tab
-    _seed_goals(at, [
-        {
-            "id": "old-pending",
-            "goal": "old",
-            "status": "pending",
-            "created_at": "2026-01-01T00:00:00Z",
-            "delegated_to": {"name": "bot"},
-        },
-        {
-            "id": "new-pending",
-            "goal": "new",
-            "status": "pending",
-            "created_at": "2026-06-01T00:00:00Z",
-            "delegated_to": {"name": "bot"},
-        },
-        {
-            "id": "in-progress",
-            "goal": "active",
-            "status": "in_progress",
-            "created_at": "2026-03-01T00:00:00Z",
-            "delegated_to": {"name": "bot"},
-        },
-        {
-            "id": "completed",
-            "goal": "done",
-            "status": "completed",
-            "created_at": "2026-05-01T00:00:00Z",
-            "delegated_to": {"name": "bot"},
-        },
-    ])
+    _seed_goals(
+        at,
+        [
+            {
+                "id": "old-pending",
+                "goal": "old",
+                "status": "pending",
+                "created_at": "2026-01-01T00:00:00Z",
+                "delegated_to": {"name": "bot"},
+            },
+            {
+                "id": "new-pending",
+                "goal": "new",
+                "status": "pending",
+                "created_at": "2026-06-01T00:00:00Z",
+                "delegated_to": {"name": "bot"},
+            },
+            {
+                "id": "in-progress",
+                "goal": "active",
+                "status": "in_progress",
+                "created_at": "2026-03-01T00:00:00Z",
+                "delegated_to": {"name": "bot"},
+            },
+            {
+                "id": "completed",
+                "goal": "done",
+                "status": "completed",
+                "created_at": "2026-05-01T00:00:00Z",
+                "delegated_to": {"name": "bot"},
+            },
+        ],
+    )
     out = at._load_agent_goals("bot")
     ids = [g["id"] for g in out]
     # in_progress (0) → pending (1, newest first) → completed (2)
@@ -501,9 +491,12 @@ def test_load_agent_goals_sorts_by_status_then_created_at(patch_agents_tab):
 
 def test_load_agent_goals_returns_empty_for_empty_name(patch_agents_tab):
     at = patch_agents_tab
-    _seed_goals(at, [
-        {"id": "g1", "status": "pending", "delegated_to": {"name": "bot"}},
-    ])
+    _seed_goals(
+        at,
+        [
+            {"id": "g1", "status": "pending", "delegated_to": {"name": "bot"}},
+        ],
+    )
     assert at._load_agent_goals("") == []
 
 
@@ -513,11 +506,14 @@ def test_load_agent_goals_handles_missing_goal_file(patch_agents_tab):
 
 def test_load_agent_goals_skips_non_dict_entries(patch_agents_tab):
     at = patch_agents_tab
-    _seed_goals(at, [
-        "not a dict",
-        42,
-        {"id": "g1", "status": "pending", "delegated_to": {"name": "bot"}},
-    ])
+    _seed_goals(
+        at,
+        [
+            "not a dict",
+            42,
+            {"id": "g1", "status": "pending", "delegated_to": {"name": "bot"}},
+        ],
+    )
     out = at._load_agent_goals("bot")
     assert [g["id"] for g in out] == ["g1"]
 
@@ -534,11 +530,14 @@ def _seed_errors(at_mod, errors):
 
 def test_load_agent_errors_matches_by_context_prefix(patch_agents_tab):
     at = patch_agents_tab
-    _seed_errors(at, [
-        {"context": "planner: turn timeout", "timestamp": "2026-06-01T10:00:00Z"},
-        {"context": "other: crash", "timestamp": "2026-06-01T09:00:00Z"},
-        {"context": "planner: SDK error", "timestamp": "2026-06-01T11:00:00Z"},
-    ])
+    _seed_errors(
+        at,
+        [
+            {"context": "planner: turn timeout", "timestamp": "2026-06-01T10:00:00Z"},
+            {"context": "other: crash", "timestamp": "2026-06-01T09:00:00Z"},
+            {"context": "planner: SDK error", "timestamp": "2026-06-01T11:00:00Z"},
+        ],
+    )
     out = at._load_agent_errors("planner")
     assert len(out) == 2
     assert all("planner" in e["context"] for e in out)
@@ -546,10 +545,17 @@ def test_load_agent_errors_matches_by_context_prefix(patch_agents_tab):
 
 def test_load_agent_errors_matches_by_tab_field(patch_agents_tab):
     at = patch_agents_tab
-    _seed_errors(at, [
-        {"tab": "planner", "error": "render crash", "timestamp": "2026-06-01T10:00:00Z"},
-        {"tab": "other", "error": "unrelated", "timestamp": "2026-06-01T09:00:00Z"},
-    ])
+    _seed_errors(
+        at,
+        [
+            {
+                "tab": "planner",
+                "error": "render crash",
+                "timestamp": "2026-06-01T10:00:00Z",
+            },
+            {"tab": "other", "error": "unrelated", "timestamp": "2026-06-01T09:00:00Z"},
+        ],
+    )
     out = at._load_agent_errors("planner")
     assert len(out) == 1
     assert out[0]["error"] == "render crash"
@@ -557,22 +563,32 @@ def test_load_agent_errors_matches_by_tab_field(patch_agents_tab):
 
 def test_load_agent_errors_combines_context_and_tab_matches(patch_agents_tab):
     at = patch_agents_tab
-    _seed_errors(at, [
-        {"context": "planner: timeout", "timestamp": "2026-06-01T10:00:00Z"},
-        {"tab": "planner", "error": "render", "timestamp": "2026-06-01T11:00:00Z"},
-        {"context": "other: x", "tab": "other", "timestamp": "2026-06-01T09:00:00Z"},
-    ])
+    _seed_errors(
+        at,
+        [
+            {"context": "planner: timeout", "timestamp": "2026-06-01T10:00:00Z"},
+            {"tab": "planner", "error": "render", "timestamp": "2026-06-01T11:00:00Z"},
+            {
+                "context": "other: x",
+                "tab": "other",
+                "timestamp": "2026-06-01T09:00:00Z",
+            },
+        ],
+    )
     out = at._load_agent_errors("planner")
     assert len(out) == 2
 
 
 def test_load_agent_errors_sorted_newest_first(patch_agents_tab):
     at = patch_agents_tab
-    _seed_errors(at, [
-        {"context": "bot: a", "timestamp": "2026-01-01T00:00:00Z"},
-        {"context": "bot: c", "timestamp": "2026-06-01T00:00:00Z"},
-        {"context": "bot: b", "timestamp": "2026-03-01T00:00:00Z"},
-    ])
+    _seed_errors(
+        at,
+        [
+            {"context": "bot: a", "timestamp": "2026-01-01T00:00:00Z"},
+            {"context": "bot: c", "timestamp": "2026-06-01T00:00:00Z"},
+            {"context": "bot: b", "timestamp": "2026-03-01T00:00:00Z"},
+        ],
+    )
     out = at._load_agent_errors("bot")
     timestamps = [e["timestamp"] for e in out]
     assert timestamps == sorted(timestamps, reverse=True)
@@ -580,9 +596,12 @@ def test_load_agent_errors_sorted_newest_first(patch_agents_tab):
 
 def test_load_agent_errors_returns_empty_for_empty_name(patch_agents_tab):
     at = patch_agents_tab
-    _seed_errors(at, [
-        {"context": "bot: err", "timestamp": "2026-06-01T00:00:00Z"},
-    ])
+    _seed_errors(
+        at,
+        [
+            {"context": "bot: err", "timestamp": "2026-06-01T00:00:00Z"},
+        ],
+    )
     assert at._load_agent_errors("") == []
 
 
@@ -592,9 +611,66 @@ def test_load_agent_errors_handles_missing_file(patch_agents_tab):
 
 def test_load_agent_errors_skips_non_dict_entries(patch_agents_tab):
     at = patch_agents_tab
-    _seed_errors(at, [
-        "not a dict",
-        {"context": "bot: err", "timestamp": "2026-06-01T00:00:00Z"},
-    ])
+    _seed_errors(
+        at,
+        [
+            "not a dict",
+            {"context": "bot: err", "timestamp": "2026-06-01T00:00:00Z"},
+        ],
+    )
     out = at._load_agent_errors("bot")
     assert len(out) == 1
+
+
+# ── FastHTML render + routes (TestClient) ───────────────────────────────
+
+
+def test_tab_renders_and_routes_work(patch_agents_tab, client):
+    at = patch_agents_tab
+    inbox = at._BASE / "messages" / "internal" / "planner" / "inbox.json"
+    _seed_agents(
+        at,
+        [
+            {
+                "type": "internal",
+                "name": "planner",
+                "status": "online",
+                "inbox": str(inbox),
+            },
+            {"type": "external", "name": "scout", "status": "online"},
+        ],
+    )
+
+    r = client.get("/app/tab/agents")
+    assert r.status_code == 200
+    assert 'id="agents-root"' in r.text
+    assert "planner" in r.text and "scout" in r.text
+    assert 'class="tab-error"' not in r.text
+
+    r = client.get("/app/agents/select", params={"name": "scout"})
+    assert r.status_code == 200
+    assert "synthesized transcript" in r.text
+    assert 'class="tab-error"' not in r.text
+
+    r = client.get("/app/agents/chat", params={"name": "planner"})
+    assert r.status_code == 200
+    assert 'class="tab-error"' not in r.text
+
+    r = client.post(
+        "/app/agents/send",
+        data={
+            "name": "planner",
+            "cmd_type": "goal",
+            "content": "do it",
+            "priority": "2",
+        },
+    )
+    assert r.status_code == 200
+    env = json.loads(inbox.read_text())[0]
+    assert (env["type"], env["content"], env["priority"]) == ("goal", "do it", 2)
+
+    r = client.post("/app/agents/clear", data={"name": "planner", "what": "chat"})
+    assert r.status_code == 200
+    agents = json.loads(at._AGENTS_FILE.read_text())
+    planner = next(a for a in agents if a["name"] == "planner")
+    assert planner["control"][at.AGENT_CONTROL_CLEAR_CHAT] is True

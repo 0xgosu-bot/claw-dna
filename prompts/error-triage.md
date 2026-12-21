@@ -57,7 +57,7 @@ cat /agent/memory/server_errors.json
 # Test the import directly:
 uv run python -c "from app import <module_name>"
 # Render just that tab body (slugs: TAB_REGISTRY in app/main.py):
-curl -s http://localhost:8081/app/tab/<slug> | grep -A3 "encountered an error"
+curl -s http://localhost:8081/app/tab/<slug> | grep -A3 'class="tab-error"'
 # After fixing the module, errors auto-clear in 48h or manually:
 uv run python scripts/cycle_start.py --clear-old-errors
 ```

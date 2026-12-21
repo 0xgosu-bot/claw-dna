@@ -21,13 +21,14 @@ change under `app/` hot-reloads the portal; a broken module shows an inline erro
       # Agent Console — operational tools
       ("🎛️ Command Center", "commands_tab", "Command Center", "Agent Console", "commands"),
       ("📓 Memory", "memory_tab", "Memory", "Agent Console", "memory"),
-      ("⚙️ System", "system_tab", "System", "Agent Console", "system"),
-      ("🔧 Services & Cron", "services_tab", "Services & Cron", "Agent Console", "services"),
-      ("🔭 Agent Overview", "overview_tab", "Agent Overview", "Agent Console", "overview"),
-      # Core — file / credential / email management
+      ("🔭 Overview", "overview_tab", "Overview", "Agent Console", "overview"),
+      ("🤖 Agents", "agents_tab", "Agents", "Agent Console", "agents"),
+      # Core — file / credential / email / system management
       ("📁 Workspace", "workspace_tab", "Workspace", "Core", "workspace"),
       ("🔑 Credentials", "credential_tab", "Credentials", "Core", "credentials"),
       ("📧 Email", "emails_tab", "Email", "Core", "email"),
+      ("⚙️ System", "system_tab", "System", "Core", "system"),
+      ("🔧 Services & Cron", "services_tab", "Services & Cron", "Core", "services"),
   ]
   ```
   Entry = (label, module under `app/`, display name, group, URL slug). Chat and Quick Glance are

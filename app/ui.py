@@ -54,8 +54,11 @@ from fasthtml.common import (
 from markdown_it import MarkdownIt
 
 # ── Markdown ──────────────────────────────────────────────────────────────
-_MD = MarkdownIt("gfm-like", {"html": True, "linkify": True, "breaks": False})
-_MD_INLINE = MarkdownIt("gfm-like", {"html": True, "linkify": True})
+# Raw HTML is DISABLED: every markdown helper escapes its input, so data from
+# memory/, messages/, URLs or forms can never inject markup. Pass deliberately
+# built HTML through ``html()`` or FT components instead.
+_MD = MarkdownIt("gfm-like", {"html": False, "linkify": True, "breaks": False})
+_MD_INLINE = MarkdownIt("gfm-like", {"html": False, "linkify": True})
 
 _ST_COLORS = {
     "red": "#bf616a",
@@ -69,38 +72,86 @@ _ST_COLORS = {
     "primary": "#88c0d0",
     "rainbow": "#88c0d0",
 }
-# Colour markup  :green[text]  (no nested brackets; non-backtracking)
-_COLOR_RE = re.compile(
-    r":(red|green|blue|orange|violet|gray|grey|yellow|primary|rainbow)\[([^\[\]]*)\]"
+# Colour markup  :green[text]  — applied to the RENDERED (escaped) HTML, text
+# nodes only, so it can never produce markup from user input.
+_COLOR_OPEN_RE = re.compile(
+    r":(red|green|blue|orange|violet|gray|grey|yellow|primary|rainbow)\["
 )
-# Material icon markup  :material/upload:
+# Material icon markup  :material/upload:  (stripped — plain text, safe before render)
 _MATERIAL_RE = re.compile(r":material/[a-z_]+:")
+# Tags in markdown-it output: attribute values are escaped, so no raw '>' inside.
+_TAG_RE = re.compile(r"(<[^>]*>)")
 
 
-def _st_md_preprocess(text: str) -> str:
-    text = _MATERIAL_RE.sub("", text)
-    return _COLOR_RE.sub(
-        lambda m: f'<span style="color:{_ST_COLORS[m.group(1)]}">{m.group(2)}</span>',
-        text,
-    )
+def _apply_color_markup(rendered: str) -> str:
+    """Turn ``:color[text]`` into coloured spans in already-rendered HTML.
+
+    Only text between tags is scanned (never attribute values). Like the
+    original markup, the bracket content may not contain another ``[`` or
+    ``]``, but it may span inline markup (``:red[**bold**]``).
+    """
+    if "[" not in rendered:
+        return rendered
+    parts = _TAG_RE.split(rendered)  # odd indexes are tags
+    pairs: list[tuple[tuple[int, int, int, str], tuple[int, int]]] = []
+    pending = None  # (part_idx, start, end, colour)
+    for i in range(0, len(parts), 2):
+        seg = parts[i]
+        pos = 0
+        while True:
+            j = min(
+                (k for k in (seg.find("[", pos), seg.find("]", pos)) if k >= 0),
+                default=-1,
+            )
+            if j < 0:
+                break
+            if seg[j] == "[":
+                pending = None
+                m = None
+                colon = seg.rfind(":", 0, j)
+                if colon >= 0:
+                    m = _COLOR_OPEN_RE.match(seg, colon)
+                    if m and m.end() != j + 1:
+                        m = None
+                if m:
+                    pending = (i, m.start(), m.end(), m.group(1))
+            elif pending is not None:
+                pairs.append((pending, (i, j)))
+                pending = None
+            pos = j + 1
+    if not pairs:
+        return rendered
+    # Apply edits back-to-front per segment so indexes stay valid.
+    edits: dict[int, list[tuple[int, int, str]]] = {}
+    for (oi, os_, oe, colour), (ci, cj) in pairs:
+        edits.setdefault(oi, []).append(
+            (os_, oe, f'<span style="color:{_ST_COLORS[colour]}">')
+        )
+        edits.setdefault(ci, []).append((cj, cj + 1, "</span>"))
+    for i, lst in edits.items():
+        seg = parts[i]
+        for a, b, rep in sorted(lst, reverse=True):
+            seg = seg[:a] + rep + seg[b:]
+        parts[i] = seg
+    return "".join(parts)
 
 
 def md_html(text: Any) -> str:
-    """Render extended markdown (colour/icon markup, raw HTML allowed) to an HTML string."""
+    """Render markdown (+ colour/icon markup) to HTML. Input HTML is escaped."""
     if text is None:
         return ""
-    return _MD.render(_st_md_preprocess(str(text)))
+    return _apply_color_markup(_MD.render(_MATERIAL_RE.sub("", str(text))))
 
 
 def md_inline_html(text: Any) -> str:
     """Inline markdown (no wrapping <p>) — for labels, summaries, metric values."""
     if text is None:
         return ""
-    return _MD_INLINE.renderInline(_st_md_preprocess(str(text)))
+    return _apply_color_markup(_MD_INLINE.renderInline(_MATERIAL_RE.sub("", str(text))))
 
 
 def md(text: Any, cls: str = "", **kw):
-    """Markdown block (raw HTML allowed)."""
+    """Markdown block (input HTML is escaped — use ``html()`` for raw markup)."""
     return Div(NotStr(md_html(text)), cls=f"md {cls}".strip(), **kw)
 
 
@@ -194,6 +245,29 @@ def warning(body, icon=None):
 
 def error(body, icon=None):
     return alert("error", body, icon)
+
+
+def guard(tab: str, label: str, fn, *args, **kwargs):
+    """Render one section; on a crash, log it and show an inline error box.
+
+    The crash is appended to memory/server_errors.json (self-heal + Portal
+    Health) and the box carries ``cls="tab-error"`` — the marker
+    scripts/app_check.py looks for — so a broken section is never silent.
+    """
+    import traceback
+
+    from app.data.errors import log_tab_error
+
+    try:
+        return fn(*args, **kwargs)
+    except Exception as exc:
+        tb = traceback.format_exc()
+        log_tab_error(f"{tab} / {label}", exc, tb)
+        return Div(
+            error(f"**{label}** failed to render: {exc}"),
+            expander("Error details", code(tb, "python")),
+            cls="tab-error",
+        )
 
 
 # ── Layout ────────────────────────────────────────────────────────────────

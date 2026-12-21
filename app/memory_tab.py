@@ -1,8 +1,8 @@
-"""Tab: Memory — consolidated Journal + Logs + Goals + Memory Files with top-level search.
+"""Tab: Memory — consolidated Journal + Logs + Goals + Memory Files.
 
 Regions re-render independently through HTMX so the client-side sub-tab
 selection survives actions:
-  memory/search        search box → swaps #mem-body (results, or the sub-tabs)
+  memory/overview      Memory Overview strip (metrics store, lazy)
   memory/journal       journal page (offset) → #mem-journal
   memory/log/toggle    bash-log Details toggle → that log row
   memory/log/refresh   re-read a log's stdout/stderr → that log row
@@ -17,11 +17,11 @@ import mimetypes
 import re
 from urllib.parse import quote
 
-from fasthtml.common import Div, Form, Img, Style
+from fasthtml.common import Code, Div, Form, Img, Span, Strong, Style
 from markdown_it import MarkdownIt
 
 from app import ui
-from app.shared import MEMORY_DIR
+from app.shared import MEMORY_DIR, message_source
 
 PAGE_SIZE = 20
 _STATUS_ICONS = {
@@ -46,9 +46,37 @@ _CSS = Style("""
 """)
 
 
+MAX_CYCLE_ROWS = 500  # cap for the cycles table in the Logs sub-tab
+
+
 def _cstatus(c: dict, default: str = "") -> str:
     """Cycle status (newer cycle entries store it as ``cycle_status``)."""
-    return c.get("status") or c.get("cycle_status") or default
+    return c.get("cycle_status") or c.get("status") or default
+
+
+def _cfield(e: dict, key: str, default=""):
+    """Journal/cycle field under its current name (``cycle_number``,
+    ``cycle_type``, ``cycle_category``, ``cycle_goal``) with a fallback to the
+    pre-rename key (``cycle``, ``type``, ``category``, ``goal``)."""
+    new = "cycle_number" if key == "cycle" else f"cycle_{key}"
+    val = e.get(new)
+    if val is None or val == "":
+        val = e.get(key)
+    return default if val is None or val == "" else val
+
+
+def _as_text(v) -> str:
+    """Message content as text (non-portal producers may write dicts/lists)."""
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v
+    try:
+        import json
+
+        return json.dumps(v, default=str)
+    except Exception:
+        return str(v)
 
 
 def _safe_md(text):
@@ -57,40 +85,6 @@ def _safe_md(text):
 
 def _ts(v) -> str:
     return str(v or "")[:19].replace("T", " ")
-
-
-# ── Search ────────────────────────────────────────────────────────────────
-def _search_results(query: str):
-    from app.data import search as do_search
-
-    results = do_search(query) or {}
-    out = [
-        ui.subheader(
-            f"Search results for '{ui.esc(query)}' ({results.get('count', 0)} found)"
-        )
-    ]
-    if not results.get("results"):
-        out.append(ui.info("No results found."))
-        return Div(*out)
-    icons = {"journal": "📓", "goal": "🎯", "cycle": "🔄", "history": "📜"}
-    for r in results["results"]:
-        source = r.get("source", "")
-        meta = []
-        if r.get("cycle"):
-            meta.append(f"Cycle: {r['cycle']}")
-        if r.get("status"):
-            meta.append(f"Status: {r['status']}")
-        if r.get("timestamp"):
-            meta.append(f"Time: {str(r['timestamp'])[:19]}")
-        out.append(
-            ui.expander(
-                f"{icons.get(source, '•')} [{ui.esc(source)}] "
-                f"{ui.esc(str(r.get('title', ''))[:80])}",
-                _safe_md(r.get("snippet", "")),
-                ui.caption(ui.esc(" | ".join(meta))) if meta else "",
-            )
-        )
-    return Div(*out)
 
 
 # ── Journal ───────────────────────────────────────────────────────────────
@@ -109,14 +103,14 @@ def _journal(sess):
             ui.info("No journal entries yet. The agent writes here after each cycle.")
         )
     for entry in entries:
-        cycle = entry.get("cycle", "?")
-        goal = str(entry.get("goal", "Unknown") or "Unknown")
-        status = entry.get("status", "completed")
+        cycle = _cfield(entry, "cycle", "?")
+        goal = str(_cfield(entry, "goal", "Unknown"))
+        status = _cstatus(entry, "completed")
         icon = {"completed": "✅", "failed": "❌", "in_progress": "🔄"}.get(
             status, "⏳"
         )
-        entry_type = entry.get("type", "")
-        category = entry.get("category", "")
+        entry_type = _cfield(entry, "type")
+        category = _cfield(entry, "category")
         actions = entry.get("actions", []) or []
         summary = entry.get("summary") or entry.get("outcome", "")
         body = []
@@ -188,10 +182,11 @@ def _log_row(sess, log: dict):
 
     head = Div(
         Div(
-            ui.md(
-                f"{badge} **#{ui.esc(num)}** `{ui.esc(cmd)}` — "
-                f"{_ts(log.get('started_at'))}{dur_str}"
-            ),
+            Span(f"{badge} "),
+            Strong(f"#{num}"),
+            " ",
+            Code(cmd),
+            f" — {_ts(log.get('started_at'))}{dur_str}",
             cls="grow",
         ),
         ui.btn(
@@ -244,7 +239,7 @@ def _find_log(num: str):
 
 
 def _logs(sess):
-    from app.data import load_cycles, load_history, load_logs
+    from app.data import load_cycles, load_inbox_history, load_logs
 
     out = [ui.subheader("Bash Logs")]
     logs = load_logs() or []
@@ -255,23 +250,25 @@ def _logs(sess):
     out.append(ui.divider())
 
     out.append(ui.subheader("Command History"))
-    history = load_history() or []
+    # Sourced from inbox_history.json (the inbox archived by cycle_close),
+    # which captures commands from every source, not just the portal.
+    history = load_inbox_history() or []
     if not history:
         out.append(ui.caption("No command history yet."))
     else:
         type_icons = {"goal": "🎯", "message": "💬", "bash": "💻"}
         for cmd in reversed(history[-30:]):
             cmd_type = cmd.get("type", "?")
-            content = (cmd.get("content") or "")[:80]
+            content = _as_text(cmd.get("content"))[:80]
+            source = message_source(cmd) or cmd.get("channel") or ""
+            meta = " | ".join(x for x in (source, _ts(cmd.get("timestamp"))) if x)
             out.append(
                 Div(
                     ui.md(
                         f"{type_icons.get(cmd_type, '•')} **[{ui.esc(cmd_type)}]** "
                         f"{ui.esc(content)}"
                     ),
-                    ui.caption(
-                        ui.esc(f"{cmd.get('result', '')} | {_ts(cmd.get('timestamp'))}")
-                    ),
+                    ui.caption(ui.esc(meta)),
                     cls="mem-hist-item",
                 )
             )
@@ -287,11 +284,11 @@ def _logs(sess):
             c_icon = {"completed": "✅", "failed": "❌", "in_progress": "🔄"}.get(
                 _cstatus(cycle, "unknown"), "⏳"
             )
-            cycle_type = cycle.get("type", "")
+            cycle_type = str(_cfield(cycle, "type"))
             dur = cycle.get("duration_seconds")
             cells.append(
                 Div(
-                    ui.md(f"{c_icon} **#{ui.esc(cycle.get('cycle', '?'))}**"),
+                    ui.md(f"{c_icon} **#{ui.esc(_cfield(cycle, 'cycle', '?'))}**"),
                     ui.caption(ui.esc(cycle_type[:12])) if cycle_type else "",
                     ui.caption(f"{dur}s") if dur is not None else "",
                 )
@@ -299,16 +296,23 @@ def _logs(sess):
         out.append(Div(*cells, cls="mem-timeline"))
         rows = [
             {
-                "Cycle": c.get("cycle", ""),
-                "Type": c.get("type", ""),
+                "Cycle": _cfield(c, "cycle"),
+                "Type": _cfield(c, "type"),
                 "Status": _cstatus(c),
                 "Duration (s)": c.get("duration_seconds"),
-                "Goal": (c.get("goal") or "")[:60],
+                "Goal": str(_cfield(c, "goal"))[:60],
                 "Start": _ts(c.get("start")),
             }
-            for c in reversed(cycles)
+            # load_cycles() merges cycles_archive.json (tens of thousands of
+            # rows on a long-lived agent) — render only the most recent ones.
+            for c in reversed(cycles[-MAX_CYCLE_ROWS:])
         ]
-        out.append(ui.expander(f"All {len(cycles)} cycles", ui.dataframe(rows)))
+        title = (
+            f"All {len(cycles)} cycles"
+            if len(cycles) <= MAX_CYCLE_ROWS
+            else f"Last {MAX_CYCLE_ROWS} of {len(cycles)} cycles"
+        )
+        out.append(ui.expander(title, ui.dataframe(rows)))
     return Div(*out)
 
 
@@ -342,7 +346,7 @@ def _goals_list(goals: list, selected: str):
         out.append(
             ui.expander(
                 f"{_STATUS_ICONS.get(g_status, '•')} {ui.esc(content[:80])} "
-                f"`{ui.esc(g_status)}`",
+                f"`{g_status}`",
                 _safe_md(f"**Goal:** {content}"),
                 ui.caption(ui.esc(f"Status: {g_status} | Created: {created}")),
                 ui.caption(ui.esc(f"ID: {g['id']}")) if g.get("id") else "",
@@ -429,16 +433,10 @@ def _memfiles(sess):
 
 # ── Page ──────────────────────────────────────────────────────────────────
 def _guard(label, fn, *args):
-    try:
-        return fn(*args)
-    except Exception as exc:
-        return ui.error(f"**{label}** failed to render: {ui.esc(exc)}")
+    return ui.guard("Memory", label, fn, *args)
 
 
 def _body(sess):
-    query = (ui.state(sess).get("mem_search") or "").strip()
-    if len(query) >= 2:
-        return _guard("Search", _search_results, query)
     return Div(
         ui.divider(),
         ui.tabs(
@@ -456,30 +454,90 @@ def _body(sess):
     )
 
 
+def _format_size(num_bytes) -> str:
+    if num_bytes is None:
+        return "—"
+    num_bytes = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB"):
+        if num_bytes < 1024:
+            return (
+                f"{num_bytes:.0f} {unit}" if unit == "B" else f"{num_bytes:.1f} {unit}"
+            )
+        num_bytes /= 1024
+    return f"{num_bytes:.1f} TB"
+
+
+def _metric_sub(label, value, sub):
+    """Metric card with a visible caption line under it."""
+    return Div(ui.metric(label, value), ui.caption(ui.esc(sub)))
+
+
+def _overview():
+    """Memory Overview strip.
+
+    Pre-computed by scripts/metrics_db.py — counts over journal, cycles and the
+    message histories, plus a walk of the LanceDB store. Deriving them here
+    meant six full JSON parses per render. An unavailable store yields zeros
+    (load_memory_overview's defaults), so say so instead of showing them as fact.
+    """
+    from app.data.metrics import is_available, load_memory_overview
+
+    ov = load_memory_overview()
+    journal_n, archive_n = ov["journal_active"], ov["journal_archived"]
+    cycles_n, cycles_archive_n = ov["cycles_active"], ov["cycles_archived"]
+    out = [
+        ui.kpis(
+            _metric_sub(
+                "Long-term Memory",
+                _format_size(ov["ltm_bytes"]),
+                "long_term_memory.lancedb",
+            ),
+            _metric_sub(
+                "Journal Entries",
+                f"{journal_n + archive_n}",
+                f"{journal_n} active · {archive_n} archived",
+            ),
+            _metric_sub(
+                "Inbox History",
+                f"{ov['inbox_history']}",
+                _format_size(ov["inbox_history_bytes"]),
+            ),
+            _metric_sub(
+                "Outbox History",
+                f"{ov['outbox_history']}",
+                _format_size(ov["outbox_history_bytes"]),
+            ),
+            _metric_sub(
+                "Cycles",
+                f"{cycles_n + cycles_archive_n}",
+                f"{cycles_n} active · {cycles_archive_n} archived",
+            ),
+        )
+    ]
+    if not is_available():
+        out.insert(
+            0,
+            ui.warning(
+                "Metrics store unavailable — run `uv run python scripts/metrics_db.py "
+                "--rebuild`, or check that the `metrics_daemon` service is running."
+            ),
+        )
+    return Div(*out)
+
+
 def render(req, sess):
-    query = ui.state(sess).get("mem_search") or ""
-    search_box = Form(
-        ui.text_input(
-            "Search journal, goals, cycles, history",
-            "q",
-            value=query,
-            placeholder="min 2 characters...",
-            autocomplete="off",
-        ),
-        hx_get="memory/search",
-        hx_trigger="input changed delay:400ms from:find input, submit",
-        hx_target="#mem-body",
-        hx_swap="innerHTML",
-        hx_indicator="#mem-body",
+    return Div(
+        _CSS,
+        ui.section("Memory Overview", ui.fragment("memory/overview")),
+        Div(_body(sess), id="mem-body"),
+        id="mem-root",
     )
-    return Div(_CSS, search_box, Div(_body(sess), id="mem-body"), id="mem-root")
 
 
 def register(rt):
-    @rt("/memory/search")
-    def get_search(req, sess, q: str = ""):
-        ui.state(sess)["mem_search"] = q
-        return _body(sess)
+    @rt("/memory/overview")
+    def get_overview(req, sess):
+        return _guard("Memory Overview", _overview)
 
     @rt("/memory/journal")
     def get_journal(req, sess, offset: int = 0):

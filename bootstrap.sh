@@ -65,11 +65,19 @@ REAPPLY_PID=""
 # Kill any stale processes holding a port before restarting a service.
 # This prevents "port not available" loops when the wrapper PID (uv) exits
 # but its child (the actual uvicorn portal process) keeps the port open.
-PORTAL_PATTERN="uvicorn server:asgi"
+# The pattern includes the port so it only matches the production portal
+# (not e.g. a test server on another port that also runs server:asgi).
+PORTAL_PATTERN="uvicorn server:asgi --host 0.0.0.0 --port 8081"
+PORTAL_HEALTH_URL="http://localhost:8081/app/healthz"
+PORTAL_FAILS=0
 kill_stale_portal() {
     local pids
     pids=$(pgrep -f "$PORTAL_PATTERN" 2>/dev/null || true)
     if [ -n "$pids" ]; then
+        # With --reload, the server runs in a worker spawned by the uvicorn
+        # reloader whose command line doesn't match the pattern — kill the
+        # children too so a hung worker can't keep port 8081 bound.
+        for pid in $pids; do pkill -P "$pid" 2>/dev/null || true; done
         echo "$pids" | xargs -r kill 2>/dev/null || true
         sleep 1
     fi
@@ -105,6 +113,7 @@ start_portal() {
     cd /agent && uv run uvicorn server:asgi --host 0.0.0.0 --port 8081 \
         --reload --reload-dir /agent/app --proxy-headers --forwarded-allow-ips '*' &
     PORTAL_PID=$!
+    PORTAL_FAILS=0
 }
 
 _reapply_portal_auth() {
@@ -153,9 +162,18 @@ cleanup() {
 trap cleanup SIGTERM SIGINT
 
 # Check if the portal is actually alive (not just the uv wrapper PID).
-# uv exits after spawning uvicorn, so we check for the real process.
+# uv exits after spawning uvicorn, so we check for the real process — and,
+# because the uvicorn reloader parent keeps running (and port 8081 bound)
+# even if its worker dies or hangs, also probe the health endpoint. Allow
+# up to 3 consecutive failed probes (~30s) to ride out startup and reloads.
 is_portal_alive() {
-    pgrep -f "$PORTAL_PATTERN" >/dev/null 2>&1
+    pgrep -f "$PORTAL_PATTERN" >/dev/null 2>&1 || return 1
+    if [ "$(curl -s --max-time 5 "$PORTAL_HEALTH_URL" 2>/dev/null)" = "ok" ]; then
+        PORTAL_FAILS=0
+        return 0
+    fi
+    PORTAL_FAILS=$((PORTAL_FAILS + 1))
+    [ "$PORTAL_FAILS" -lt 3 ]
 }
 
 watchdog_loop() {

@@ -286,3 +286,6 @@ core.*
 *.jsonl.txt
 # Downloaded embedding model weights — large and re-fetchable
 /.cache/
+
+# FastHTML writes a session-signing key here when an app has no secret_key
+.sesskey

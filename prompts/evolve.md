@@ -240,7 +240,7 @@ Then follow the `/agent/prompts/cycle-close.md` checklist to close the cycle. Pa
 uv run python scripts/cycle_close.py \
     --type evolve \
     --category <reliability|observability|capability|efficiency|prompt_evolution> \
-    --goal "<one-line plan, e.g. 'evolve(reliability): harden app_check.py against Streamlit reload races'>" \
+    --goal "<one-line plan, e.g. 'evolve(reliability): harden app_check.py against portal reload races'>" \
     --summary "<1-2 sentence outcome, e.g. 'app_check.py now retries health probe up to 3x with 500ms backoff; eliminates the false-FAIL we saw on cycles 712 and 778. Added unit test covering the retry path.'>" \
     --actions "Action 1" "Action 2" "Action 3"
 ```

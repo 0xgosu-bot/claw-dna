@@ -4,8 +4,11 @@
 Imports the portal in-process and renders it with Starlette's TestClient — the
 full page plus every registered tab body — catching syntax errors, missing
 imports and runtime exceptions that the /app/healthz liveness endpoint misses.
-A tab that crashes is rendered by the portal's crash isolation as an inline
-error box; this check treats any such box as a failure.
+A tab, route or section that crashes is rendered by the portal's crash
+isolation as an inline error box (``<div class="tab-error">``); this check
+treats any such box as a failure. Lazily loaded fragments (elements with an
+``hx-get`` triggered on ``load``, or lazy expanders opened on ``toggle``) found
+in the full page and tab bodies are fetched too, recursively.
 
 Exit codes:
   0 = OK (every page rendered without exceptions)
@@ -18,13 +21,56 @@ import json
 import os
 import signal
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin
 
 AGENT_DIR = Path(os.environ.get("AGENT_DIR", "/agent"))
 RESULT_PATH = AGENT_DIR / "memory" / "app_check_result.json"
 RENDER_TIMEOUT_S = 30
-# Marker emitted by app/main.py:error_box() when a module fails to render.
-ERROR_MARKER = "encountered an error"
+# Opening tag of the crash box emitted by app/main.py:error_box() and
+# app/ui.py:guard(). Match markup, not prose: chat, journal and goal text can
+# contain any phrase (and all user text is HTML-escaped by the portal).
+ERROR_MARKER = '<div class="tab-error"'
+BASE_URL = "/app/"
+# Lazy fragments NOT fetched: chat/* would open a real Claude session;
+# email/* logs into the configured IMAP server (external network I/O).
+SKIP_FRAGMENT_PREFIXES = ("chat/", "email/")
+
+
+class _LazyFragmentParser(HTMLParser):
+    """Collect hx-get URLs of elements that load on their own (no user input)."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.urls: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        url, trig = a.get("hx-get"), (a.get("hx-trigger") or "")
+        if not url:
+            return
+        words = trig.replace(",", " ").split()
+        if "load" in words or trig.startswith("toggle once"):
+            self.urls.append(url)
+
+
+def lazy_fragment_urls(page_html: str) -> list[str]:
+    """Absolute paths of the lazily loaded fragments referenced by a page."""
+    parser = _LazyFragmentParser()
+    try:
+        parser.feed(page_html)
+    except Exception:
+        return []
+    out = []
+    for url in parser.urls:
+        rel = url.split("#", 1)[0]
+        if rel.startswith("/") or "://" in rel:
+            continue  # portal convention: client URLs are relative to /app/
+        if rel.startswith(SKIP_FRAGMENT_PREFIXES):
+            continue
+        out.append(urljoin(BASE_URL, rel))
+    return out
 
 
 def write_result(status: str, detail: str = "", exceptions: list[str] | None = None):
@@ -51,6 +97,36 @@ class _Timeout(Exception):
 
 def _on_alarm(signum, frame):
     raise _Timeout(f"render did not complete within {RENDER_TIMEOUT_S}s")
+
+
+def report_server_errors() -> list[dict]:
+    """Print the deduplicated crash records in memory/server_errors.json.
+
+    Informational only (does not affect the exit code): the render check above
+    is what decides pass/fail; this surfaces crashes real users hit since the
+    last clear, which a clean headless render cannot reproduce.
+    """
+    path = AGENT_DIR / "memory" / "server_errors.json"
+    try:
+        errors = json.loads(path.read_text()) if path.exists() else []
+    except Exception as e:
+        print(f"[app-check] could not read {path}: {e}")
+        return []
+    if not isinstance(errors, list):
+        return []
+    unique: dict = {}
+    for err in errors:
+        if isinstance(err, dict):
+            unique[(err.get("tab") or err.get("method"), err.get("error"))] = err
+    deduped = list(unique.values())
+    if deduped:
+        print(f"\n[app-check] Server Errors (Deduplicated, {len(deduped)}):")
+        for i, err in enumerate(deduped, 1):
+            tab = err.get("tab") or err.get("method") or "Unknown"
+            ts = str(err.get("timestamp", ""))[:19].replace("T", " ")
+            print(f"  {i}. [{ts}] Tab: {tab} — {err.get('error', '')}")
+        print()
+    return deduped
 
 
 def main() -> int:
@@ -90,14 +166,28 @@ def main() -> int:
         pages = ["/app/healthz", "/app/"] + [
             f"/app/tab/{t[4]}" for t in portal_main.TAB_REGISTRY
         ]
-        for path in pages:
+        seen = set(pages)
+        fragments: list[str] = []
+        queue = list(pages)
+        while queue:
+            path = queue.pop(0)
             resp = client.get(path)
             if resp.status_code != 200:
                 failures.append(f"GET {path} → HTTP {resp.status_code}")
-            elif ERROR_MARKER in resp.text:
+                continue
+            if ERROR_MARKER in resp.text:
                 failures.append(f"GET {path} → rendered an error box")
             elif path.endswith("/healthz") and resp.text.strip() != "ok":
                 failures.append(f"GET {path} → {resp.text.strip()[:80]!r}")
+            for frag in lazy_fragment_urls(resp.text):
+                if frag not in seen:
+                    seen.add(frag)
+                    fragments.append(frag)
+                    queue.append(frag)
+        if "--verbose" in sys.argv or "-v" in sys.argv:
+            print(f"[app-check] fetched {len(fragments)} lazy fragment(s):")
+            for frag in fragments:
+                print(f"  {frag}")
     except _Timeout as e:
         msg = f"Render timed out: {e}"
         print(f"[app-check] TIMEOUT — {msg}")
@@ -110,6 +200,8 @@ def main() -> int:
         return 1
     finally:
         signal.alarm(0)
+
+    report_server_errors()
 
     if failures:
         detail = "; ".join(failures[:3])

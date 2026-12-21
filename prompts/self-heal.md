@@ -77,7 +77,10 @@ If `server_restart.sh` fails, do it manually:
 
 ```bash
 # Find and kill stale portal processes (never kill PID 1)
-pgrep -f "uvicorn server:asgi" | grep -vx 1 | xargs -r kill
+# (with --reload the server runs in a child of the uvicorn reloader — kill both)
+for pid in $(pgrep -f "uvicorn server:asgi --host 0.0.0.0 --port 8081"); do
+    [ "$pid" != 1 ] && { pkill -P "$pid"; kill "$pid"; }
+done
 sleep 12   # the watchdog checks every 10s
 curl -s http://localhost:8081/app/healthz   # expect: ok
 # NOTE: The watchdog in PID 1 (bootstrap.sh) will auto-restart the portal.
@@ -258,7 +261,7 @@ All checks must pass before this cycle is complete.
 Follow the `/agent/prompts/cycle-close.md` checklist. When you invoke `cycle_close.py`, set:
 
 - `--goal` to the *symptom you set out to repair* (e.g. `"Self-heal: portal /app returning 502"`),
-- `--summary` to the *delivered fix and verification* (e.g. `"Restarted Streamlit; health 200; root cause: stale lockfile"`).
+- `--summary` to the *delivered fix and verification* (e.g. `"Restarted the portal; health 200; root cause: stale lockfile"`).
 
 The two fields must differ — `--goal` is the plan, `--summary` is the outcome. See
 `prompts/cycle-close.md` for the full rule.

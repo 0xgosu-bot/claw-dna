@@ -210,12 +210,11 @@ def _services_section(sess):
         return ui.section("Services", ui.caption("No services registered."))
     out = []
     for name, svc in services.items():
-        try:
-            out.append(_service_card(name, svc, sess))
-        except Exception as exc:
-            out.append(
-                ui.error(f"Service '{ui.esc(name)}' failed to render: {ui.esc(exc)}")
+        out.append(
+            ui.guard(
+                "Services & Cron", f"Service '{name}'", _service_card, name, svc, sess
             )
+        )
     return ui.section("Services", *out)
 
 
@@ -379,26 +378,21 @@ def _sched_section():
             )
         )
         for idx, task in enumerate(tasks):
-            try:
-                out.append(_task_card(idx, task))
-            except Exception as exc:
-                out.append(ui.error(f"Task #{idx} failed to render: {ui.esc(exc)}"))
+            out.append(
+                ui.guard("Services & Cron", f"Task #{idx}", _task_card, idx, task)
+            )
     out.append(_create_form())
     return ui.section("Scheduled Tasks", *out)
 
 
 # ── Page ──────────────────────────────────────────────────────────────────
 def render(req, sess):
-    parts = [_CSS]
-    for label, fn in (
-        ("Services", lambda: _services_section(sess)),
-        ("Scheduled Tasks", _sched_section),
-    ):
-        try:
-            parts.append(fn())
-        except Exception as exc:
-            parts.append(ui.error(f"**{label}** failed to render: {ui.esc(exc)}"))
-    return Div(*parts, id="svc-root")
+    return Div(
+        _CSS,
+        ui.guard("Services & Cron", "Services", _services_section, sess),
+        ui.guard("Services & Cron", "Scheduled Tasks", _sched_section),
+        id="svc-root",
+    )
 
 
 def _parse_int(v, lo=None, hi=None):

@@ -349,26 +349,30 @@ def render(req, sess):
 
     search = ui.state(sess).get("cred_search", "")
     cards = []
-    for fn in (
-        lambda: ui.card(
-            Div(_add_form(), id="cred-add"),
-            title="➕ Add Credential",
-            cls="cred-add-card",
+    for label, fn in (
+        (
+            "Add Credential",
+            lambda: ui.card(
+                Div(_add_form(), id="cred-add"),
+                title="➕ Add Credential",
+                cls="cred-add-card",
+            ),
         ),
-        lambda: Div(_ssh_section(sess), id="cred-ssh"),
-        lambda: ui.card(
-            Div(_kdbx_upload_form(), id="cred-kdbx"),
-            title="🗄 Replace Database",
-            subtitle=(
-                "Upload a `.kdbx` file to replace the current credential database. "
-                "The file must be openable without a password or keyfile."
+        ("SSH Keys", lambda: Div(_ssh_section(sess), id="cred-ssh")),
+        (
+            "Replace Database",
+            lambda: ui.card(
+                Div(_kdbx_upload_form(), id="cred-kdbx"),
+                title="🗄 Replace Database",
+                subtitle=(
+                    "Upload a `.kdbx` file to replace the current credential database. "
+                    "The file must be openable without a password or keyfile."
+                ),
             ),
         ),
     ):
-        try:
-            cards.append(fn())
-        except Exception as exc:  # one failing card must not kill the tab
-            cards.append(ui.error(f"Section failed to render: {ui.esc(exc)}"))
+        # one failing card must not kill the tab
+        cards.append(ui.guard("Credentials", label, fn))
 
     return Div(
         _CSS,

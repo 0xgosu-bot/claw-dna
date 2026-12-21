@@ -32,12 +32,13 @@ from fasthtml.common import (
 from markdown_it import MarkdownIt
 
 from app import ui
+from app.shared import message_source
 from app.data import (
     clear_outbox,
     delete_inbox_item,
     load_goals,
-    load_history,
     load_inbox,
+    load_inbox_history,
     load_outbox,
     load_outbox_history,
     queue_to_inbox,
@@ -168,14 +169,19 @@ def _command_form(error: str | None = None, cmd_type="goal", content="", priorit
 
 # ── Cycle command history ────────────────────────────────────
 def _history_events():
-    """Merge user commands and agent responses into a unified timeline."""
+    """Merge user commands and agent responses into a unified timeline.
+
+    User side: inbox_history.json — the inbox archived by cycle_close, covering
+    every source (portal, Telegram, Slack, internal/external agents).
+    """
     events = []
-    for cmd in load_history() or []:
+    for cmd in load_inbox_history() or []:
         events.append(
             {
                 "ts": cmd.get("timestamp", ""),
                 "role": "user",
-                "type": cmd.get("type", "?"),
+                "type": cmd.get("type", "message"),
+                "source": message_source(cmd) or cmd.get("channel") or "",
                 "content": _as_text(cmd.get("content", "")),
             }
         )
@@ -206,7 +212,11 @@ def _history_list(show_n: int):
             out.append(
                 _chat_msg(
                     "user",
-                    ui.caption(f"**You** [{ui.esc(ev['type'])}]  ·  {ts_str}"),
+                    ui.caption(
+                        f"**You** [{ui.esc(ev['type'])}]"
+                        + (f" via {ui.esc(ev['source'])}" if ev.get("source") else "")
+                        + f"  ·  {ts_str}"
+                    ),
                     _md(c[:500] + ("..." if len(c) > 500 else "")),
                 )
             )
@@ -327,6 +337,7 @@ def _inbox_panel(inbox):
                     Hidden(name="ts", value=str(item.get("timestamp", ""))),
                     ui.btn("Delete", kind="danger", type="submit", cls="sm"),
                     hx_post="commands/inbox-delete",
+                    hx_confirm="Delete this inbox item?",
                     hx_target="#tab-body",
                     hx_swap="innerHTML",
                 ),
@@ -343,6 +354,7 @@ def _outbox_panel(outbox):
             "Archive & Clear All",
             title="Archives messages to history before clearing",
             hx_post="commands/outbox-clear",
+            hx_confirm="Archive all outbox messages to history and clear the outbox?",
             hx_target="#tab-body",
             hx_swap="innerHTML",
         )

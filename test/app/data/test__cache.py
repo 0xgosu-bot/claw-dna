@@ -243,10 +243,6 @@ def test_cache_clear_all_clears_everything(monkeypatch, tmp_path):
     assert populated_stores, "expected at least one populated mfile store"
     # Global TTL
     cache_mod._GLOBAL_CACHE.set("gk", 1, ttl=60)
-    # st.cache_data.clear stub
-    monkeypatch.setattr(
-        cache_mod.st, "cache_data", type("X", (), {"clear": lambda: None})()
-    )
 
     cache_mod._cache_clear_all()
 
@@ -255,13 +251,3 @@ def test_cache_clear_all_clears_everything(monkeypatch, tmp_path):
         assert s == {}
     val, found = cache_mod._GLOBAL_CACHE.get("gk")
     assert found is False
-
-
-def test_cache_clear_all_swallows_streamlit_exception(monkeypatch):
-    class _Boom:
-        def clear(self):
-            raise RuntimeError("boom")
-
-    monkeypatch.setattr(cache_mod.st, "cache_data", _Boom())
-    # Should not raise.
-    cache_mod._cache_clear_all()

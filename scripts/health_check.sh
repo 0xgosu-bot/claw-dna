@@ -54,7 +54,7 @@ echo "Timestamp: $(date -Iseconds)"
 echo ""
 
 # Check if the portal process is running
-PORTAL_PID=$(pgrep -f "uvicorn server:asgi" 2>/dev/null | head -1)
+PORTAL_PID=$(pgrep -f "uvicorn server:asgi --host 0.0.0.0 --port 8081" 2>/dev/null | head -1)
 if [ -n "$PORTAL_PID" ]; then
   echo "Portal PID: $PORTAL_PID"
 else

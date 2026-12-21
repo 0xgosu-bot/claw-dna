@@ -47,4 +47,4 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["test"]
 pythonpath = ["services", "scripts", "."]
-addopts = "-ra"
+addopts = "-ra --import-mode=importlib"

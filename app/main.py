@@ -26,13 +26,14 @@ Routes registered by a module are namespaced by its slug (/memory/…, /chat/…
 from __future__ import annotations
 
 import importlib
-import json
 import os
 import secrets
 import sys
 import traceback
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 AGENT_DIR = Path(__file__).resolve().parent.parent
 if str(AGENT_DIR) not in sys.path:
@@ -57,6 +58,7 @@ from fasthtml.common import (  # noqa: E402
 )
 from fasthtml.toaster import setup_toasts  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
+from starlette.responses import PlainTextResponse  # noqa: E402
 from starlette.routing import Mount, Route  # noqa: E402
 
 from app import ui  # noqa: E402
@@ -66,15 +68,14 @@ from app.data import (  # noqa: E402
     load_services,
     load_state,
 )
-from app.shared import (  # noqa: E402
-    ERROR_LOG_PATH,
-    _startup_check,
-    _write_json_atomic,
-    heartbeat_freshness,
-)
+from app.data.errors import log_tab_error  # noqa: E402,F401  (re-exported)
+from app.data.portal_config import public_hostname  # noqa: E402
+from app.shared import _startup_check, heartbeat_freshness  # noqa: E402
 
 BASE_PATH = "/app/"
 PORTAL_TITLE = "Autonomous AI Agent"
+# Brand emoji: browser-tab favicon + sidebar logo. Bootstrap picks one that fits the agent.
+PORTAL_ICON = "🚀"
 PORTAL_SUBTITLE = "Autonomous AI agent — self-improving, self-healing, self-evolving."
 
 # ── Tab registry — add/remove tabs by editing this list only ─────────────────
@@ -89,25 +90,14 @@ TAB_REGISTRY = [
         "commands",
     ),
     ("📓 Memory", "memory_tab", "Memory", "Agent Console", "memory"),
-    ("⚙️ System", "system_tab", "System", "Agent Console", "system"),
-    (
-        "🔧 Services & Cron",
-        "services_tab",
-        "Services & Cron",
-        "Agent Console",
-        "services",
-    ),
-    (
-        "🔭 Agent Overview",
-        "overview_tab",
-        "Agent Overview",
-        "Agent Console",
-        "overview",
-    ),
-    # Core — file / credential / email management
+    ("🔭 Overview", "overview_tab", "Overview", "Agent Console", "overview"),
+    ("🤖 Agents", "agents_tab", "Agents", "Agent Console", "agents"),
+    # Core — file / credential / email / system management
     ("📁 Workspace", "workspace_tab", "Workspace", "Core", "workspace"),
     ("🔑 Credentials", "credential_tab", "Credentials", "Core", "credentials"),
     ("📧 Email", "emails_tab", "Email", "Core", "email"),
+    ("⚙️ System", "system_tab", "System", "Core", "system"),
+    ("🔧 Services & Cron", "services_tab", "Services & Cron", "Core", "services"),
 ]
 # Always-mounted drawer panes (module, display name)
 TOP_SECTIONS = [("glance", "Quick Glance"), ("chat", "Chat")]
@@ -142,6 +132,46 @@ def _session_secret() -> str:
     return secrets.token_hex(32)
 
 
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _csrf_guard(req):
+    """Block cross-site state-changing requests (CSRF).
+
+    Browsers always send ``Origin`` on cross-origin POSTs (and ``Referer``
+    unless suppressed); a write whose Origin — or, lacking one, Referer — host
+    differs from the request ``Host`` is rejected. Requests with neither
+    header come from non-browser clients and are allowed. Caddy preserves
+    ``Host``, so the portal's own HTMX requests always match; if a proxy in
+    front of Caddy rewrites ``Host``, ``X-Forwarded-Host`` or the configured
+    ``public_url`` (memory/portal_config.json) is accepted instead. None of
+    these can be set by a cross-site HTML form. Runs as the FastHTML
+    ``before=`` hook, so it covers every route incl. tab modules'.
+    """
+    if req.method.upper() in _SAFE_METHODS:
+        return None
+    host = (req.headers.get("host") or "").lower()
+    source = req.headers.get("origin") or req.headers.get("referer")
+    if not source:
+        return None
+    netloc = urlsplit(source).netloc.lower() if source != "null" else ""
+    if not netloc:
+        return PlainTextResponse("Cross-site request blocked", status_code=403)
+    allowed = {host}
+    fwd = (req.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
+    if fwd:
+        allowed.add(fwd)
+    try:
+        public = public_hostname()
+    except Exception:
+        public = ""
+    if public:
+        allowed.add(public)
+    if netloc not in allowed:
+        return PlainTextResponse("Cross-site request blocked", status_code=403)
+    return None
+
+
 # ── App ───────────────────────────────────────────────────────────────────
 hdrs = (
     Meta(name="viewport", content="width=device-width, initial-scale=1"),
@@ -154,7 +184,9 @@ hdrs = (
     Link(rel="stylesheet", href="static/style.css"),
     Link(
         rel="icon",
-        href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🚀</text></svg>",
+        href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>"
+        + PORTAL_ICON
+        + "</text></svg>",
     ),
     Script(src="static/apexcharts.min.js", defer=True),
     Script(src="static/app.js", defer=True),
@@ -176,20 +208,13 @@ portal = FastHTML(
     session_cookie="portal_session",
     sess_path="/",
     title=PORTAL_TITLE,
+    before=_csrf_guard,
 )
 rt = portal.route
 portal.static_route_exts(
     prefix="/static/", static_path=str(AGENT_DIR / "app" / "static")
 )
 setup_toasts(portal, duration=4000)
-
-
-@portal.on_event("startup")
-def _on_startup():
-    try:
-        _startup_check()
-    except Exception as exc:  # pragma: no cover
-        print(f"[portal] startup check failed: {exc}", flush=True)
 
 
 # ── Module loading & crash isolation ──────────────────────────────────────
@@ -212,32 +237,6 @@ def _load_module(name: str):
         except Exception:
             _LOAD_ERRORS[name] = traceback.format_exc()
     return mod
-
-
-def log_tab_error(tab_name: str, exc: BaseException, tb: str) -> None:
-    """Append to memory/server_errors.json so the agent's self-heal can detect it."""
-    try:
-        errors = []
-        if os.path.exists(ERROR_LOG_PATH):
-            try:
-                with open(ERROR_LOG_PATH) as f:
-                    errors = json.load(f)
-            except (json.JSONDecodeError, OSError):
-                errors = []
-        if not isinstance(errors, list):
-            errors = []
-        errors.append(
-            {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "tab": tab_name,
-                "error": str(exc),
-                "traceback": tb,
-            }
-        )
-        # Keep last 20 errors only
-        _write_json_atomic(ERROR_LOG_PATH, errors[-20:], indent=2)
-    except Exception:
-        pass  # never let error-logging crash the portal
 
 
 def error_box(tab_name: str, tb: str):
@@ -326,7 +325,7 @@ def _live_status() -> dict:
     alive = sum(1 for s in services.values() if s.get("alive"))
     hb_display, hb_icon = heartbeat_freshness(state.get("last_heartbeat", "—"))
     return {
-        "status": state.get("status", "unknown"),
+        "status": state.get("agent_status") or state.get("status", "unknown"),
         "cycle": state.get("cycle_number", 0) or 0,
         "goal": state.get("current_goal", "") or "",
         "hb": hb_display,
@@ -427,7 +426,7 @@ def render_sidebar(active_slug: str):
             )
     return Aside(
         Div(
-            Div("🚀", cls="brand-logo"),
+            Div(PORTAL_ICON, cls="brand-logo"),
             Div(
                 Div(PORTAL_TITLE, cls="brand-name"),
                 Div(PORTAL_SUBTITLE, cls="brand-sub"),
@@ -500,7 +499,7 @@ def get_nav(req, sess, tab: str = ""):
 def get_tab(req, sess, slug: str):
     """Tab body only — target for actions that want a full tab re-render."""
     if slug not in _TABS_BY_SLUG:
-        return ui.error(f"Unknown tab: {slug}")
+        return ui.error(f"Unknown tab: {ui.esc(slug)}")
     _l, mod, display, _g, _s = _TABS_BY_SLUG[slug]
     return safe_render(mod, display, req, sess)
 
@@ -585,10 +584,35 @@ def _to_app_root(request):
     return RedirectResponse(BASE_PATH, status_code=307)
 
 
+@asynccontextmanager
+async def _lifespan(_app):
+    """Startup repair + graceful module shutdown.
+
+    Lives on the OUTER app: Starlette does not forward lifespan events to
+    apps under ``Mount``, so hooks registered on ``portal`` would never run.
+    """
+    try:
+        _startup_check()
+    except Exception as exc:  # pragma: no cover
+        print(f"[portal] startup check failed: {exc}", flush=True)
+    yield
+    for name, mod in list(_MODULES.items()):
+        fn = getattr(mod, "shutdown", None)
+        if not callable(fn):
+            continue
+        try:
+            res = fn()
+            if hasattr(res, "__await__"):
+                await res
+        except Exception as exc:  # pragma: no cover
+            print(f"[portal] {name}.shutdown() failed: {exc}", flush=True)
+
+
 asgi = Starlette(
     routes=[
         Route("/", _to_app_root),
         Route("/app", _to_app_root),
         Mount("/app", app=portal),
-    ]
+    ],
+    lifespan=_lifespan,  # Mount does not forward lifespan to sub-apps
 )

@@ -7,7 +7,7 @@ and lets the operator inspect or interact with one agent at a time:
   The daemon writes the inbound user record as soon as a message arrives
   and appends the assistant record once the SDK turn finishes, so a
   user-only tail in the transcript is the expected mid-turn state — not
-  a stuck or broken agent. The portal refreshes on the global 60s tick.
+  a stuck or broken agent. The transcript re-polls every 10s (HTMX fragment).
   For external agents, a synthesized transcript of inbox traffic
   (main → agent, rendered as `user`) merged with outbox traffic
   (agent → main, rendered as `assistant`).
@@ -24,10 +24,17 @@ and lets the operator inspect or interact with one agent at a time:
   the internal_agent_chat daemon) appear here so recurring SDK failures are
   visible without grepping log files.  Tab label shows `(N)` when errors
   exist for the selected agent.
+
+Routes (all namespaced under ``agents/``; client URLs are relative):
+  agents/select          agent selector → re-renders #agents-root
+  agents/chat            10s-polled chat transcript fragment
+  agents/send            send-message form (POST)
+  agents/clear           clear-chat / clear-session (POST, confirm)
 """
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import urllib.parse
@@ -35,7 +42,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import streamlit as st
+from fasthtml.common import A, Div, Form, Input, Strong, Style
+
+from app import ui
 
 # Match `app/chat.py`'s sys.path bootstrap so we share the same
 # `sys.modules["shared"]` instance the daemon uses (avoids dual-cache).
@@ -53,10 +62,8 @@ from shared import (  # noqa: E402
 )
 
 from app.shared import (  # noqa: E402
+    AGENT_DIR,
     GOALS_PATH,
-    _STATUS_COLORS,
-    _TYPE_COLORS,
-    _badge,
     parse_dt,
 )
 
@@ -71,7 +78,7 @@ _GOAL_STATUS_ICONS = {
 # Order delegated goals by lifecycle: active first, terminal last.
 _GOAL_STATUS_ORDER = {"in_progress": 0, "pending": 1, "completed": 2, "failed": 3}
 
-_BASE = Path("/agent")
+_BASE = Path(AGENT_DIR)
 _AGENTS_FILE = _BASE / "memory" / "agents.json"
 _EXTERNAL_DIR = _BASE / "messages" / "external"
 _SERVER_ERRORS_FILE = _BASE / "memory" / "server_errors.json"
@@ -385,114 +392,6 @@ def _caddy_url(abs_path: str | Path) -> str:
     return p
 
 
-@st.fragment(run_every="10s")
-def _render_chat_fragment(name: str) -> None:
-    """Refresh the chat transcript every 10s without rerunning the whole page.
-
-    Takes the agent ``name`` (hashable) rather than the agent dict — Streamlit
-    uses fragment args for instance identity, so passing a mutable dict would
-    invalidate the fragment whenever any field on the agent record changes.
-    The agent record is re-looked-up from agents.json on each tick.
-    """
-    agent = next((a for a in _load_agents() if a.get("name") == name), None)
-    if agent is None:
-        st.caption(f"Agent {name!r} no longer registered.")
-        return
-    if agent.get("type") == "internal":
-        _render_chat(
-            _load_internal_chat(name),
-            source_path=str(chat_history_path(name)),
-        )
-    else:
-        st.caption(
-            "External agents have no local chat_history; this is a "
-            "synthesized transcript merging inbox (main → agent) and "
-            "outbox (agent → main)."
-        )
-        _render_chat(_synthesize_external_chat(agent))
-
-
-def _render_chat(history: list[dict], source_path: str | None = None) -> None:
-    """Render a list of {role, content, ts} records as chat bubbles.
-
-    Only the last ``_CHAT_TAIL_LIMIT`` records are rendered. When the history
-    is longer, a header banner shows how many older messages are hidden and
-    links to the full file via the Caddy file browser (if ``source_path``
-    is supplied).
-
-    The daemon writes the user record to ``chat_history.json`` as soon as
-    the inbound prompt is received, then appends the assistant record once
-    the SDK turn finishes — so a partial transcript (user-only) is the
-    expected mid-turn state and does not need a separate live buffer.
-    """
-    if not history:
-        st.caption("(empty)")
-        return
-    older = max(0, len(history) - _CHAT_TAIL_LIMIT)
-    if older > 0:
-        if source_path:
-            url = _caddy_url(source_path)
-            st.markdown(
-                f"📜 _Showing last {_CHAT_TAIL_LIMIT} of {len(history)} messages — "
-                f"[{older} older in full history]({url})_"
-            )
-        else:
-            st.markdown(
-                f"📜 _Showing last {_CHAT_TAIL_LIMIT} of {len(history)} messages "
-                f"({older} older hidden)_"
-            )
-    for msg in history[-_CHAT_TAIL_LIMIT:]:
-        role = msg.get("role") or "assistant"
-        # Streamlit accepts only "user" / "assistant" — fall back gracefully.
-        bubble_role = "user" if role == "user" else "assistant"
-        with st.chat_message(bubble_role):
-            ts = msg.get("ts") or ""
-            if ts:
-                st.caption(ts)
-            content = msg.get("content") or ""
-            st.markdown(str(content) if content else "_(no content)_")
-            thinking = msg.get("thinking")
-            if thinking:
-                # One turn may emit several ThinkingBlocks; the daemon
-                # already merges them into a single string before
-                # persisting (see `_run_turn_for_group` /
-                # `_append_assistant_record` in internal_agent_chat.py),
-                # so this is always one collapsed row per assistant turn,
-                # not one per block.
-                with st.expander("Thinking..."):
-                    st.markdown(str(thinking))
-
-
-def _render_inbox(agent: dict) -> None:
-    inbox = _agent_inbox_path(agent)
-    history = _agent_inbox_history_path(agent)
-    if inbox is None:
-        st.warning("This agent has no `inbox` field in agents.json.")
-        return
-    pending = read_json_file(inbox, default=[]) if inbox.exists() else []
-    archived = (
-        read_json_file(history, default=[]) if (history and history.exists()) else []
-    )
-    pending_list = pending if isinstance(pending, list) else []
-    archived_list = archived if isinstance(archived, list) else []
-
-    st.markdown(f"**Pending ({len(pending_list)})** · `{inbox}`")
-    if not pending_list:
-        st.caption("(no pending envelopes)")
-    else:
-        for env in pending_list:
-            _render_envelope(env)
-
-    st.divider()
-    st.markdown(f"**History ({len(archived_list)})**")
-    if not archived_list:
-        st.caption("(no archived envelopes)")
-    else:
-        # Show newest first; cap at 50 to keep the page snappy.
-        for env in list(reversed(archived_list))[:50]:
-            _render_envelope(env)
-
-
 def _from_label(env: dict) -> str | None:
     """Human-readable sender for an envelope's structured (or legacy) `from`."""
     frm = env.get("from")
@@ -506,10 +405,129 @@ def _from_label(env: dict) -> str | None:
     return str(frm) if frm else None
 
 
-def _render_envelope(env: dict) -> None:
+_CSS = Style("""
+#agents-root .ag-picker { max-width: 520px; }
+#agents-root .ag-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+#agents-root .ag-tags { display: flex; gap: 0.35rem; flex-wrap: wrap; margin: 0.25rem 0; }
+#agents-root .ag-err-label { font-family: var(--mono); }
+""")
+
+
+def _q(name: str) -> str:
+    return urllib.parse.quote(name or "", safe="")
+
+
+def _md(text) -> Div:
+    """Markdown block — input HTML is escaped by the ui kit."""
+    return ui.md(str(text or ""))
+
+
+def _chat_msg(role: str, *children):
+    return Div(
+        Div("🧑" if role == "user" else "🤖", cls="avatar"),
+        Div(*children, cls="content"),
+        cls=f"chat-msg {role}",
+    )
+
+
+def _ago(delta_secs: float) -> str:
+    if delta_secs < 3600:
+        return f"{int(delta_secs // 60)}m ago"
+    if delta_secs < 86400:
+        return f"{int(delta_secs // 3600)}h ago"
+    return f"{int(delta_secs // 86400)}d ago"
+
+
+# ─── section renderers ───────────────────────────────────────────────────
+
+
+def _render_chat(history: list[dict], source_path: str | None = None):
+    """Render a list of {role, content, ts} records as chat bubbles.
+
+    Only the last ``_CHAT_TAIL_LIMIT`` records are rendered. When the history
+    is longer, a header banner shows how many older messages are hidden and
+    links to the full file via the Caddy file browser (if ``source_path``
+    is supplied).
+
+    The daemon writes the user record to ``chat_history.json`` as soon as
+    the inbound prompt is received, then appends the assistant record once
+    the SDK turn finishes — so a partial transcript (user-only) is the
+    expected mid-turn state and does not need a separate live buffer.
+    """
+    if not history:
+        return ui.caption("(empty)")
+    out = []
+    older = max(0, len(history) - _CHAT_TAIL_LIMIT)
+    if older > 0:
+        if source_path:
+            out.append(
+                Div(
+                    f"📜 Showing last {_CHAT_TAIL_LIMIT} of {len(history)} messages — ",
+                    A(
+                        f"{older} older in full history",
+                        href=_caddy_url(source_path),
+                        target="_blank",
+                    ),
+                    cls="ui-caption",
+                )
+            )
+        else:
+            out.append(
+                ui.caption(
+                    f"📜 Showing last {_CHAT_TAIL_LIMIT} of {len(history)} messages "
+                    f"({older} older hidden)"
+                )
+            )
+    for msg in history[-_CHAT_TAIL_LIMIT:]:
+        if not isinstance(msg, dict):
+            continue
+        role = "user" if (msg.get("role") or "assistant") == "user" else "assistant"
+        parts = []
+        ts = msg.get("ts") or ""
+        if ts:
+            parts.append(ui.caption(ui.esc(ts)))
+        content = msg.get("content") or ""
+        parts.append(_md(content) if content else ui.caption("(no content)"))
+        thinking = msg.get("thinking")
+        if thinking:
+            # The daemon merges a turn's ThinkingBlocks into one string, so
+            # this is one collapsed row per assistant turn.
+            parts.append(ui.expander("Thinking...", _md(thinking)))
+        out.append(_chat_msg(role, *parts))
+    return Div(*out)
+
+
+def _chat_body(name: str):
+    """Chat transcript for agent *name* (re-looked-up on every poll)."""
+    agent = next((a for a in _load_agents() if a.get("name") == name), None)
+    if agent is None:
+        return ui.caption(f"Agent {ui.esc(repr(name))} no longer registered.")
+    if agent.get("type") == "internal":
+        return _render_chat(
+            _load_internal_chat(name), source_path=str(chat_history_path(name))
+        )
+    return Div(
+        ui.caption(
+            "External agents have no local chat_history; this is a "
+            "synthesized transcript merging inbox (main → agent) and "
+            "outbox (agent → main)."
+        ),
+        _render_chat(_synthesize_external_chat(agent)),
+    )
+
+
+def _render_chat_fragment(name: str):
+    """Transcript that re-polls every 10s, independent of the page refresh."""
+    return ui.fragment(
+        f"agents/chat?name={_q(name)}",
+        every=10,
+        content=_chat_body(name),
+    )
+
+
+def _render_envelope(env):
     if not isinstance(env, dict):
-        st.json(env)
-        return
+        return ui.json_view(env)
     label = " · ".join(
         [
             str(env.get("type") or "?"),
@@ -517,12 +535,38 @@ def _render_envelope(env: dict) -> None:
             _ts(env) or "?",
         ]
     )
-    with st.expander(label):
-        st.json(env)
+    return ui.expander(ui.esc(label), ui.json_view(env))
 
 
-def _render_goals(agent: dict, goals: list[dict] | None = None) -> None:
-    """Render goals from /agent/memory/goal.json delegated to this agent.
+def _render_inbox(agent: dict):
+    inbox = _agent_inbox_path(agent)
+    history = _agent_inbox_history_path(agent)
+    if inbox is None:
+        return ui.warning("This agent has no `inbox` field in agents.json.")
+    pending = read_json_file(inbox, default=[]) if inbox.exists() else []
+    archived = (
+        read_json_file(history, default=[]) if (history and history.exists()) else []
+    )
+    pending_list = pending if isinstance(pending, list) else []
+    archived_list = archived if isinstance(archived, list) else []
+
+    out = [ui.md(f"**Pending ({len(pending_list)})** · `{inbox}`")]
+    if not pending_list:
+        out.append(ui.caption("(no pending envelopes)"))
+    else:
+        out.extend(_render_envelope(env) for env in pending_list)
+    out.append(ui.divider())
+    out.append(ui.md(f"**History ({len(archived_list)})**"))
+    if not archived_list:
+        out.append(ui.caption("(no archived envelopes)"))
+    else:
+        # Newest first; cap at 50 to keep the page snappy.
+        out.extend(_render_envelope(env) for env in list(reversed(archived_list))[:50])
+    return Div(*out)
+
+
+def _render_goals(agent: dict, goals: list[dict] | None = None):
+    """Goals from goal.json delegated to this agent.
 
     The main agent owns goal.json; entries with `delegated_to.name == agent`
     are work the main agent is polling — i.e. waiting on this delegate.
@@ -530,144 +574,167 @@ def _render_goals(agent: dict, goals: list[dict] | None = None) -> None:
     name = agent.get("name") or ""
     if goals is None:
         goals = _load_agent_goals(name)
-    st.caption(
-        "Goals from `/agent/memory/goal.json` whose `delegated_to.name` "
-        f"matches `{name}`. The main agent polls these; this delegate's "
-        "outbox replies (matched by `reply_to_id`) close them."
-    )
+    out = [
+        ui.caption(
+            "Goals from `/agent/memory/goal.json` whose `delegated_to.name` "
+            f"matches `{name}`. The main agent polls these; this delegate's "
+            "outbox replies (matched by `reply_to_id`) close them."
+        )
+    ]
     if not goals:
-        st.caption("No goals delegated to this agent.")
-        return
+        out.append(ui.caption("No goals delegated to this agent."))
+        return Div(*out)
     for g in goals:
         status = g.get("status") or "pending"
         goal_id = g.get("id") or "?"
-        goal_text = g.get("goal") or g.get("content") or ""
+        goal_text = str(g.get("goal") or g.get("content") or "")
         preview = goal_text[:100] + ("..." if len(goal_text) > 100 else "")
         icon = _GOAL_STATUS_ICONS.get(status, "•")
-        with st.expander(
-            f"{icon} 🤝 {goal_id} — {preview}",
-            expanded=(status == "in_progress"),
-        ):
-            s_color = _STATUS_COLORS.get(status, "#666")
-            d = g.get("delegated_to") or {}
-            d_type = d.get("type") or "?"
-            badges = _badge(status.replace("_", " "), s_color)
-            badges += " " + _badge(
-                f"🤝 → {name} ({d_type})",
-                _TYPE_COLORS.get("delegated", "#00BCD4"),
+        d = g.get("delegated_to") or {}
+        d_type = d.get("type") or "?"
+        body = [
+            Div(
+                ui.pill(status.replace("_", " "), ui.status_tone(status)),
+                ui.pill(f"🤝 → {name} ({d_type})", "info"),
+                cls="ag-tags",
             )
-            st.markdown(badges, unsafe_allow_html=True)
-            if goal_text:
-                st.markdown(goal_text)
-            d_at = (g.get("delegated_at") or "")[:19].replace("T", " ")
-            created = (g.get("created_at") or "")[:19].replace("T", " ")
-            d_mid = str(g.get("delegated_message_id") or "")
-            meta = []
-            if created:
-                meta.append(f"Created: {created}")
-            if d_at:
-                meta.append(f"Delegated at: {d_at}")
-            if meta:
-                st.caption(" · ".join(meta))
-            if d_mid:
-                st.caption(
+        ]
+        if goal_text:
+            body.append(_md(goal_text))
+        d_at = str(g.get("delegated_at") or "")[:19].replace("T", " ")
+        created = str(g.get("created_at") or "")[:19].replace("T", " ")
+        d_mid = str(g.get("delegated_message_id") or "")
+        meta = []
+        if created:
+            meta.append(f"Created: {created}")
+        if d_at:
+            meta.append(f"Delegated at: {d_at}")
+        if meta:
+            body.append(ui.caption(" · ".join(meta)))
+        if d_mid:
+            body.append(
+                ui.caption(
                     f"Reply correlation: outbox messages with "
                     f"`reply_to_id == {d_mid}` close this goal."
                 )
-            notes = g.get("notes") or ""
-            if notes:
-                st.info(f"**Notes:** {notes}")
+            )
+        notes = g.get("notes") or ""
+        if notes:
+            body.append(ui.info(Div(Strong("Notes: "), _md(notes))))
+        out.append(
+            ui.expander(
+                ui.esc(f"{icon} 🤝 {goal_id} — {preview}"),
+                *body,
+                expanded=(status == "in_progress"),
+            )
+        )
+    return Div(*out)
 
 
-def _render_config(agent: dict) -> None:
+def _render_config(agent: dict):
     name = agent.get("name") or "?"
-    atype = agent.get("type") or "?"
-    status = agent.get("status") or "?"
     model = agent.get("model")
     effort = agent.get("effort")
-    st.markdown(
-        " · ".join(
+    out = [
+        ui.stat_list(
             [
-                f"**Type:** `{atype}`",
-                f"**Status:** `{status}`",
-                f"**Model:** `{model}`" if model else "**Model:** _(default)_",
-                f"**Effort:** `{effort}`" if effort else "**Effort:** _(default)_",
+                ("Type", f"`{agent.get('type') or '?'}`"),
+                ("Status", f"`{agent.get('status') or '?'}`"),
+                ("Model", f"`{model}`" if model else "_(default)_"),
+                ("Effort", f"`{effort}`" if effort else "_(default)_"),
             ]
         )
-    )
-    resp = (agent.get("responsibilities") or "").strip()
+    ]
+    resp = str(agent.get("responsibilities") or "").strip()
     if resp:
-        st.markdown("**Responsibilities**")
-        st.markdown(resp)
-    sp = (agent.get("system_prompt") or "").strip()
+        out += [ui.md("**Responsibilities**"), _md(resp)]
+    sp = str(agent.get("system_prompt") or "").strip()
     if sp:
-        st.markdown("**System prompt** (appended to shared prompt)")
-        st.code(sp, language="markdown")
+        out += [
+            ui.md("**System prompt** (appended to shared prompt)"),
+            ui.code(sp, "markdown", wrap=True),
+        ]
     rules = agent.get("outbox_routing_rules")
     if isinstance(rules, list) and rules:
-        st.markdown("**Outbox routing rules**")
-        st.json(rules)
+        out += [ui.md("**Outbox routing rules**"), ui.json_view(rules)]
     caps = agent.get("capabilities")
     if isinstance(caps, list) and caps:
-        st.markdown("**Capabilities**")
-        st.json(caps)
-    with st.expander(f"Raw agents.json entry for `{name}`"):
-        st.json(agent)
+        out += [ui.md("**Capabilities**"), ui.json_view(caps)]
+    out.append(ui.expander(f"Raw agents.json entry for `{name}`", ui.json_view(agent)))
+    return Div(*out)
 
 
-def _render_actions(agent: dict) -> None:
+def _render_actions(agent: dict, form: dict | None = None):
+    """Send-message form (mirrors app/commands_tab.py) + operator actions."""
     name = agent.get("name") or ""
-    atype = agent.get("type")
-
-    # Mirror the form in
-    # ``app/commands_tab.py`` — both forms write an envelope to an
-    # ``inbox.json`` (main agent vs. internal/external agent) so they
-    # should look and behave identically.
-    st.markdown("### Send a message")
-    with st.form(f"send_{name}", clear_on_submit=True):
-        cmd_type = st.selectbox("Type", ["goal", "message"], key=f"type_{name}")
-        subject = st.text_input(
-            "Subject (optional)",
-            placeholder="Short summary",
-            key=f"subject_{name}",
+    form = form or {}
+    out = [ui.subheader("Send a message")]
+    if form.get("error"):
+        out.append(ui.warning(form["error"]))
+    out.append(
+        Form(
+            Input(type="hidden", name="name", value=name),
+            ui.selectbox(
+                "Type", "cmd_type", ["goal", "message"], value=form.get("cmd_type")
+            ),
+            ui.text_input(
+                "Subject (optional)",
+                "subject",
+                value=form.get("subject", ""),
+                placeholder="Short summary",
+            ),
+            ui.text_area(
+                "Content",
+                "content",
+                value=form.get("content", ""),
+                placeholder="Enter your command or goal here...",
+            ),
+            ui.selectbox(
+                "Priority",
+                "priority",
+                [(1, "P1 (highest)"), (2, "P2"), (3, "P3"), (4, "P4"), (5, "P5")],
+                value=form.get("priority", 3),
+                help="P1 = highest priority, P5 = lowest",
+            ),
+            ui.submit("Send"),
+            hx_post="agents/send",
+            hx_target="#agents-root",
+            hx_swap="outerHTML",
+            hx_disabled_elt="find button[type=submit]",
+            cls="ui-form",
         )
-        content = st.text_area(
-            "Content",
-            placeholder="Enter your command or goal here...",
-            key=f"content_{name}",
+    )
+    out += [ui.divider(), ui.subheader("Operator actions")]
+    if agent.get("type") == "internal":
+        out.append(
+            Div(
+                ui.btn(
+                    "🧹 Clear chat",
+                    hx_post="agents/clear",
+                    hx_vals=json.dumps({"name": name, "what": "chat"}),
+                    hx_confirm=f"Clear the chat history of {name}?",
+                    hx_target="#agents-root",
+                    hx_swap="outerHTML",
+                ),
+                ui.btn(
+                    "🔄 Clear session",
+                    hx_post="agents/clear",
+                    hx_vals=json.dumps({"name": name, "what": "session"}),
+                    hx_confirm=f"Reset the SDK session of {name}?",
+                    hx_target="#agents-root",
+                    hx_swap="outerHTML",
+                ),
+                cls="ag-actions",
+            )
         )
-        priority_options = ["P5", "P4", "P3", "P2", "P1"]
-        priority_label = st.select_slider(
-            "Priority",
-            options=priority_options,
-            value="P3",
-            help="P1 = highest priority (right), P5 = lowest (left)",
-            key=f"priority_{name}",
-        )
-        priority = {"P1": 1, "P2": 2, "P3": 3, "P4": 4, "P5": 5}[priority_label]
-        submitted = st.form_submit_button("Send")
-    if submitted:
-        _handle_send_message(
-            agent,
-            cmd_type=cmd_type,
-            subject=subject,
-            content=content,
-            priority=priority,
-        )
-
-    st.divider()
-    st.markdown("### Operator actions")
-    if atype == "internal":
-        col1, col2 = st.columns(2)
-        if col1.button("🧹 Clear chat", key=f"clear_chat_{name}"):
-            _handle_clear_flag(name, AGENT_CONTROL_CLEAR_CHAT, "chat")
-        if col2.button("🔄 Clear session", key=f"clear_session_{name}"):
-            _handle_clear_flag(name, AGENT_CONTROL_CLEAR_SESSION, "session")
     else:
-        st.caption(
-            "clear_chat / clear_session are internal-agent only — external "
-            "agents do not run an SDK session inside this container."
+        out.append(
+            ui.caption(
+                "clear_chat / clear_session are internal-agent only — external "
+                "agents do not run an SDK session inside this container."
+            )
         )
+    return Div(*out)
 
 
 def _handle_send_message(
@@ -677,16 +744,18 @@ def _handle_send_message(
     subject: str = "",
     cmd_type: str = "message",
     priority: int = 3,
-) -> None:
+) -> tuple[str, str]:
+    """Queue an envelope into the agent's inbox.
+
+    Returns ``(level, message)`` — level is ``success`` | ``warning`` | ``error``.
+    """
     content = (content or "").strip()
     subject = (subject or "").strip()
     if not content:
-        st.warning("Content cannot be empty.")
-        return
+        return "warning", "Content cannot be empty."
     target = _agent_inbox_path(agent)
     if target is None:
-        st.error("Agent has no `inbox` path in agents.json — cannot deliver.")
-        return
+        return "error", "Agent has no `inbox` path in agents.json — cannot deliver."
     envelope: dict = {
         "id": str(uuid.uuid4()),
         "type": cmd_type,
@@ -702,205 +771,284 @@ def _handle_send_message(
     }
     target.parent.mkdir(parents=True, exist_ok=True)
     if write_to_inbox([envelope], inbox_file=target, dedup=False):
-        st.success(f"Queued {cmd_type} command to inbox (priority {priority}).")
-    else:
-        st.error("write_to_inbox failed — check the daemon log.")
+        return "success", f"Queued {cmd_type} command to inbox (priority {priority})."
+    return "error", "write_to_inbox failed — check the daemon log."
 
 
-def _handle_clear_flag(name: str, flag: str, label: str) -> None:
+def _handle_clear_flag(name: str, flag: str, label: str) -> tuple[str, str]:
+    """Set a control flag for *name* in agents.json. Returns ``(level, message)``."""
     ok, matched = set_agent_control_flag([name], flag, agents_file=_AGENTS_FILE)
     if not ok:
-        st.error("Failed to update agents.json (lock held / write error).")
-        return
+        return "error", "Failed to update agents.json (lock held / write error)."
     if name in matched:
-        st.success(f"Queued clear-{label} for {name!r}; daemon applies within ~10 s.")
-    else:
-        st.warning(f"{name!r} not found in agents.json — has it just been removed?")
+        return (
+            "success",
+            f"Queued clear-{label} for {name!r}; daemon applies within ~10 s.",
+        )
+    return "warning", f"{name!r} not found in agents.json — has it just been removed?"
 
 
-def _render_health(agent: dict) -> None:
-    """Render the Health tab for a selected agent.
-
-    Shows per-agent errors from server_errors.json — including service-level
-    turn timeouts logged by the internal_agent_chat daemon — so the operator
-    can spot recurring issues at a glance without grepping log files.
-    """
+def _render_health(agent: dict, errors: list[dict] | None = None):
+    """Per-agent errors from server_errors.json — including service-level turn
+    timeouts logged by the internal_agent_chat daemon."""
     from app.data.metrics import load_agent_error_metrics
 
     name = agent.get("name") or ""
     # Counts come pre-computed from the DuckDB metrics store; the error list
     # below is still read from server_errors.json, which is raw log content.
     stats = load_agent_error_metrics(name)
-    errors = _load_agent_errors(name)
+    if errors is None:
+        errors = _load_agent_errors(name)
 
     now = datetime.now(timezone.utc)
     recent_hours = stats["recent_hours"]
     recent_window = timedelta(hours=recent_hours)
 
-    # The two panes read different sources, so they can disagree: the store may
-    # be unavailable, or may lag a daemon poll behind a just-logged error.
-    # Reconcile against the live list — never claim fewer errors than are shown.
+    # The two sources can disagree (store unavailable, or lagging a daemon poll
+    # behind a just-logged error). Never claim fewer errors than are shown.
     recent_live = [
         e for e in errors if _is_within(e.get("timestamp"), now, recent_window)
     ]
     total = max(stats["total"], len(errors))
     recent_count = max(stats["recent_count"], len(recent_live))
 
-    # ── Summary metrics ──────────────────────────────────────────────
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        st.metric("Total errors (all time)", total)
-    with c2:
-        delta_color = "normal" if recent_count == 0 else "inverse"
-        st.metric(
-            f"Errors (last {recent_hours}h)",
-            recent_count,
-            delta=("⚠ active" if recent_count >= _HEALTH_WARNING_COUNT else None),
-            delta_color=delta_color,
+    last_ts = stats["last_error_ts"] or (
+        errors[0].get("timestamp", "") if errors else ""
+    )
+    last_str = "—"
+    if last_ts:
+        last_dt = parse_dt(last_ts)
+        last_str = (
+            _ago((now - last_dt).total_seconds()) if last_dt else str(last_ts)[:10]
         )
-    with c3:
-        last_ts = stats["last_error_ts"] or (
-            errors[0].get("timestamp", "") if errors else ""
+    out = [
+        ui.kpis(
+            ui.metric("Total errors (all time)", total),
+            ui.metric(
+                f"Errors (last {recent_hours}h)",
+                recent_count,
+                delta=("⚠ active" if recent_count >= _HEALTH_WARNING_COUNT else None),
+                delta_color="normal" if recent_count == 0 else "inverse",
+            ),
+            ui.metric("Last error", last_str),
         )
-        if last_ts:
-            try:
-                last_dt = datetime.fromisoformat(last_ts.replace("Z", "+00:00"))
-                delta_secs = (now - last_dt).total_seconds()
-                if delta_secs < 3600:
-                    ago = f"{int(delta_secs // 60)}m ago"
-                elif delta_secs < 86400:
-                    ago = f"{int(delta_secs // 3600)}h ago"
-                else:
-                    ago = f"{int(delta_secs // 86400)}d ago"
-                st.metric("Last error", ago)
-            except (ValueError, TypeError):
-                st.metric("Last error", last_ts[:10])
-        else:
-            st.metric("Last error", "—")
+    ]
 
-    # ── Health status banner ────────────────────────────────────────
     if not errors:
-        st.success(f"No errors logged for **{name}**.")
-        return
+        out.append(ui.success(f"No errors logged for **{name}**."))
+        return Div(*out)
 
     if recent_count >= _HEALTH_WARNING_COUNT:
-        st.warning(
-            f"{recent_count} error(s) in the last {recent_hours}h — "
-            "consider restarting the agent or checking the service log."
+        out.append(
+            ui.warning(
+                f"{recent_count} error(s) in the last {recent_hours}h — "
+                "consider restarting the agent or checking the service log."
+            )
         )
     elif recent_count > 0:
-        st.info(
-            f"{recent_count} error(s) in the last {recent_hours}h "
-            "(below warning threshold)."
+        out.append(
+            ui.info(
+                f"{recent_count} error(s) in the last {recent_hours}h "
+                "(below warning threshold)."
+            )
         )
     else:
-        st.success(f"No recent errors for **{name}** (last {recent_hours}h).")
+        out.append(
+            ui.success(f"No recent errors for **{name}** (last {recent_hours}h).")
+        )
 
-    # ── Error log table ─────────────────────────────────────────────
-    st.subheader("Error log")
-    st.caption(
-        f"Showing {len(errors)} entries from server_errors.json filtered for `{name}`. "
-        "Entries expire after the log reaches 20 items."
+    out.append(ui.subheader("Error log"))
+    out.append(
+        ui.caption(
+            f"Showing {len(errors)} entries from server_errors.json filtered for "
+            f"`{name}`. Entries expire after the log reaches 20 items."
+        )
     )
-
     for err in errors:
-        ts = err.get("timestamp", "")
-        error_msg = err.get("error", "unknown")
+        ts = str(err.get("timestamp", "") or "")
+        error_msg = str(err.get("error", "unknown"))
         error_type = err.get("error_type", "")
         context = err.get("context", "")
         source_type = err.get("source_type", "")
-
-        # Compute age
-        age_str = ""
         err_dt = parse_dt(ts)
-        if ts:
-            try:
-                if err_dt is None:
-                    raise ValueError(ts)
-                delta_secs = (now - err_dt).total_seconds()
-                if delta_secs < 3600:
-                    age_str = f"{int(delta_secs // 60)}m ago"
-                elif delta_secs < 86400:
-                    age_str = f"{int(delta_secs // 3600)}h ago"
-                else:
-                    age_str = f"{int(delta_secs // 86400)}d ago"
-            except Exception:
-                err_dt = None
-                age_str = ts[:10]
-
+        age_str = _ago((now - err_dt).total_seconds()) if err_dt else ts[:10]
         is_recent = _is_within(ts, now, recent_window)
         icon = "🔴" if is_recent else "⚪"
-        label = f"{icon} `{ts[:16]}` ({age_str}) — **{error_msg}**" + (
+        label = f"{icon} {ts[:16]} ({age_str}) — {error_msg}" + (
             f" [{source_type}]" if source_type else ""
         )
-        with st.expander(label, expanded=is_recent):
-            if error_type:
-                st.caption(f"Type: `{error_type}`")
-            if context:
-                st.caption(f"Context: `{context}`")
+        body = []
+        if error_type:
+            body.append(ui.caption(f"Type: `{error_type}`"))
+        if context:
+            body.append(ui.caption(f"Context: `{context}`"))
+        if err.get("traceback"):
+            body.append(ui.code(err.get("traceback"), "python"))
+        out.append(
+            ui.expander(
+                ui.esc(label),
+                *(body or [ui.caption("(no details)")]),
+                expanded=is_recent,
+            )
+        )
+    return Div(*out)
 
 
 # ─── top-level render ────────────────────────────────────────────────────
 
 
-def render() -> None:
-    st.subheader("Agents")
+def _guard(label, fn, *args, **kwargs):
+    return ui.guard("Agents", label, fn, *args, **kwargs)
+
+
+def _selected(sess, agents: list[dict]) -> dict:
+    want = ui.state(sess).get("agents_selected")
+    agent = next((a for a in agents if a.get("name") == want), None)
+    return agent or agents[0]
+
+
+def render(req, sess, form: dict | None = None):
+    out = [_CSS, ui.subheader("Agents")]
     agents = _load_agents()
     if not agents:
-        st.info(
-            "No internal or external agents are registered. Use "
-            "`scripts/register_internal_agent.py` or "
-            "`scripts/register_external_agent.py` to add one."
+        out.append(
+            ui.info(
+                "No internal or external agents are registered. Use "
+                "`scripts/register_internal_agent.py` or "
+                "`scripts/register_external_agent.py` to add one."
+            )
         )
-        return
+        return Div(*out, id="agents-root")
 
-    labels = [
-        f"{'🤖' if a.get('type') == 'internal' else '🛰️'} {a.get('name')}  "
-        f"({a.get('type')}, {a.get('status') or '?'})"
+    agent = _selected(sess, agents)
+    name = agent.get("name") or ""
+    options = [
+        (
+            a.get("name"),
+            f"{'🤖' if a.get('type') == 'internal' else '🛰️'} {a.get('name')}  "
+            f"({a.get('type')}, {a.get('status') or '?'})",
+        )
         for a in agents
     ]
-    idx = st.selectbox(
-        "Agent",
-        options=list(range(len(agents))),
-        format_func=lambda i: labels[i],
-        key="agents_tab_selector",
+    out.append(
+        Div(
+            ui.selectbox(
+                "Agent",
+                "name",
+                options,
+                value=name,
+                hx_get="agents/select",
+                hx_trigger="change",
+                hx_target="#agents-root",
+                hx_swap="outerHTML",
+            ),
+            cls="ag-picker",
+        )
     )
-    agent = agents[idx]
-
-    # The chat tab refreshes on the global 60s portal tick. The daemon
-    # writes the inbound user record to chat_history.json as soon as the
-    # message is received and appends the assistant record on completion,
-    # so each refresh shows the latest available state without any
-    # streaming buffer.
-    name = agent.get("name") or ""
 
     delegated_goals = _load_agent_goals(name)
-    goal_label = f"🎯 Goals ({len(delegated_goals)})" if delegated_goals else "🎯 Goals"
     agent_errors = _load_agent_errors(name)
+    goal_label = f"🎯 Goals ({len(delegated_goals)})" if delegated_goals else "🎯 Goals"
     health_label = f"🏥 Health ({len(agent_errors)})" if agent_errors else "🏥 Health"
-
-    tab_labels = [
-        "💬 Chat",
-        "📥 Inbox",
-        goal_label,
-        "⚙️ Config",
-        "🛠️ Actions",
-        health_label,
+    items = [
+        ("💬 Chat", _guard("Chat", _render_chat_fragment, name)),
+        ("📥 Inbox", _guard("Inbox", _render_inbox, agent)),
+        (goal_label, _guard("Goals", _render_goals, agent, delegated_goals)),
+        ("⚙️ Config", _guard("Config", _render_config, agent)),
+        ("🛠️ Actions", _guard("Actions", _render_actions, agent, form)),
+        (health_label, _guard("Health", _render_health, agent, agent_errors)),
     ]
+    # Keep the Actions sub-tab open after a send/clear action re-renders.
+    active = 4 if form is not None else 0
+    tabs = ui.tabs(items, key="agtabs")
+    if active:
+        _activate_tab(tabs, active)
+    out.append(tabs)
+    return Div(*out, id="agents-root")
 
-    tabs = st.tabs(tab_labels)
-    chat_tab, inbox_tab, goals_tab, config_tab, actions_tab, health_tab = tabs
-    with chat_tab:
-        # Chat transcript polls on a 10s cadence via st.fragment, independent
-        # of the global 60s portal tick.
-        _render_chat_fragment(name)
-    with inbox_tab:
-        _render_inbox(agent)
-    with goals_tab:
-        _render_goals(agent, goals=delegated_goals)
-    with config_tab:
-        _render_config(agent)
-    with actions_tab:
-        _render_actions(agent)
-    with health_tab:
-        _render_health(agent)
+
+def _activate_tab(tabs_ft, idx: int) -> None:
+    """Make sub-tab *idx* the initially active one in a ``ui.tabs`` tree."""
+    bar, panels = tabs_ft.children
+    for group in (bar.children, panels.children):
+        for i, el in enumerate(group):
+            classes = [
+                c for c in str(el.attrs.get("class", "")).split() if c != "active"
+            ]
+            if i == idx:
+                classes.append("active")
+            el.attrs["class"] = " ".join(classes)
+
+
+def register(rt):
+    @rt("/agents/select")
+    def get_select(req, sess, name: str = ""):
+        ui.state(sess)["agents_selected"] = name
+        return render(req, sess)
+
+    @rt("/agents/chat")
+    def get_chat(req, sess, name: str = ""):
+        return _guard("Chat", _chat_body, name)
+
+    @rt("/agents/send", methods=["post"])
+    def post_send(
+        req,
+        sess,
+        name: str = "",
+        cmd_type: str = "message",
+        subject: str = "",
+        content: str = "",
+        priority: int = 3,
+    ):
+        if cmd_type not in ("goal", "message"):
+            cmd_type = "message"
+        try:
+            priority = max(1, min(5, int(priority or 3)))
+        except (TypeError, ValueError):
+            priority = 3
+        ui.state(sess)["agents_selected"] = name
+        agent = next((a for a in _load_agents() if a.get("name") == name), None)
+        if agent is None:
+            ui.toast(sess, f"Agent {name!r} is not registered.", "error")
+            return render(req, sess, form={})
+        level, msg = _handle_send_message(
+            agent,
+            cmd_type=cmd_type,
+            subject=subject,
+            content=content,
+            priority=priority,
+        )
+        if level == "success":
+            ui.toast(sess, msg, "success")
+            return render(req, sess, form={})
+        # Keep the user's input on validation / delivery failure.
+        return render(
+            req,
+            sess,
+            form={
+                "error": msg,
+                "cmd_type": cmd_type,
+                "subject": subject,
+                "content": content,
+                "priority": priority,
+            },
+        )
+
+    @rt("/agents/clear", methods=["post"])
+    def post_clear(req, sess, name: str = "", what: str = ""):
+        flags = {
+            "chat": AGENT_CONTROL_CLEAR_CHAT,
+            "session": AGENT_CONTROL_CLEAR_SESSION,
+        }
+        ui.state(sess)["agents_selected"] = name
+        agent = next((a for a in _load_agents() if a.get("name") == name), None)
+        if what not in flags:
+            ui.toast(sess, f"Unknown action: {what}", "error")
+        elif agent is None or agent.get("type") != "internal":
+            ui.toast(
+                sess, "clear-chat / clear-session are internal-agent only.", "error"
+            )
+        else:
+            level, msg = _handle_clear_flag(name, flags[what], what)
+            ui.toast(sess, msg, level)
+        return render(req, sess, form={})

@@ -1,17 +1,63 @@
-"""Shared fixtures for the services test suite.
+"""Shared fixtures for the test suite.
 
-Every fixture here aims at the same goal: redirect the production-only
+Services: every fixture aims at the same goal: redirect the production-only
 ``/agent/...`` paths the services hard-code at module import time onto a
 ``tmp_path``-rooted sandbox, so tests run on any host without touching real
 state.
+
+Portal: every test runs against a throwaway agent directory: ``AGENT_DIR`` is
+pointed at a temp dir BEFORE any ``app.*`` module is imported (``app.shared``
+reads it at import time), and ``HOME`` is pointed at an empty dir so the chat
+can never reach real Claude credentials. Nothing here touches the live /agent
+tree.
+
+Run:  uv run pytest
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import json
+import os
+import sys
+import tempfile
 from pathlib import Path
 
-import pytest
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SANDBOX = Path(tempfile.mkdtemp(prefix="portal-test-agent-"))
+FAKE_HOME = Path(tempfile.mkdtemp(prefix="portal-test-home-"))
+
+os.environ["AGENT_DIR"] = str(SANDBOX)
+os.environ["HOME"] = str(FAKE_HOME)
+os.environ["PORTAL_SESSION_SECRET"] = "test-secret"
+
+for sub in ("memory/logs", "messages", "workspace", "scripts", "web"):
+    (SANDBOX / sub).mkdir(parents=True, exist_ok=True)
+
+# A post-bootstrap agent (cycle_number > 0) so the full portal renders, not first-run.
+(SANDBOX / "memory" / "state.json").write_text(
+    json.dumps(
+        {
+            "cycle_number": 7,
+            "agent_status": "idle",
+            "current_goal": None,
+            "last_cycle_summary": None,
+            "created_at": None,
+            "last_heartbeat": None,
+            "last_cycle_run": None,
+            "last_cycle_end": None,
+            "services": {},
+        }
+    )
+)
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from datetime import datetime, timezone  # noqa: E402
+
+import pytest  # noqa: E402
+
+import server  # noqa: E402  (imports app.main and every tab module)
 
 # ---------------------------------------------------------------------------
 # Filesystem sandbox
@@ -321,3 +367,30 @@ def patch_webhook_receiver_paths(monkeypatch, agent_root, patch_shared_paths):
         agent_root / "memory" / "heartbeats" / "webhook_receiver.heartbeat",
     )
     return wr
+
+
+# ---------------------------------------------------------------------------
+# Portal (FastHTML) fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def sandbox() -> Path:
+    return SANDBOX
+
+
+@pytest.fixture
+def client():
+    """TestClient on the real ASGI app; the context manager runs the lifespan."""
+    from starlette.testclient import TestClient
+
+    with TestClient(server.asgi) as c:
+        yield c
+
+
+@pytest.fixture
+def server_errors(sandbox):
+    """Path to the sandbox server_errors.json, reset before the test."""
+    path = sandbox / "memory" / "server_errors.json"
+    path.write_text("[]")
+    return path

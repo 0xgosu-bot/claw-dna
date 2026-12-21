@@ -39,7 +39,7 @@ If unsure which side you are on, check whether `/agent/backup/agent_full_backup_
 | `/agent/messages/` | inbox/outbox queues and history |
 | `/agent/web/` | Static files |
 | `/agent/workspace/` | Working files and cached data |
-| `/agent/app/` | Streamlit portal modules |
+| `/agent/app/` | Web portal (FastHTML) modules |
 | `/agent/prompts/` | Prompt templates |
 | `/agent/scripts/` | Automation scripts |
 | `/agent/skills/` | Skill definitions |

@@ -1,234 +1,169 @@
-"""Tests for app/chat.py — pure tool-call grouping/formatting helpers.
+"""Chat turn state machine, driven by a fake Claude client (no real SDK session)."""
 
-Streamlit-rendering paths (`_chat_stream_fragment`, `render`) are not
-exercised here; they call into Streamlit primitives that require a running
-session/fragment context. We unit-test the pure helpers that decide *what*
-gets grouped and how it's formatted, and rely on `scripts/app_check.py` for
-full-render smoke testing.
+import re
+import time
 
-Regression coverage: `_group_tool_events` must merge consecutive tool calls
-into one displayed block even when the SDK interleaves invisible
-`SystemMessage` ("status") events between them — this is the *actual*
-message sequence observed from a live `ClaudeSDKClient` session driving
-several Bash/Grep/Read tool calls in a row. An earlier fix that only
-tested a clean `tool, tool, thinking, tool` sequence (no `system` events)
-passed its unit test but did not fix the live bug, because `SystemMessage`
-was being treated as a run-breaker. These tests pin the real interleave
-so that regression cannot recur silently.
-"""
+import pytest
+from fasthtml.common import FastHTML, to_xml
+from starlette.testclient import TestClient
 
-from __future__ import annotations
-
-from app.chat import (
-    ClaudeChat,
-    _format_tool_call,
-    _format_tool_group_label,
-    _group_tool_events,
-)
+import app.chat as chat
+import app.data.chat_data as chat_data
 
 
-def test_consecutive_tool_calls_merge_into_one_group():
-    events = [
-        {"type": "tool_use", "name": "Read", "input": {"file_path": "a.md"}},
-        {"type": "tool_use", "name": "Read", "input": {"file_path": "b.md"}},
-        {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}},
-    ]
-    grouped = _group_tool_events(events)
-    assert len(grouped) == 1
-    assert grouped[0]["type"] == "tool_use_group"
-    assert _format_tool_group_label(grouped[0]["names"]) == "Read ×2, Bash"
-    assert len(grouped[0]["calls"]) == 3
+class FakeChat:
+    """Stand-in for ClaudeChat: events are queued by the test and drained by poll()."""
+
+    built = 0
+    fail_build = False
+
+    def __init__(self, resume_session_id=None, chat_history=None):
+        if FakeChat.fail_build:
+            raise RuntimeError("connect failed (fake)")
+        FakeChat.built += 1
+        self.resume = resume_session_id
+        self.queue: list[dict] = []
+        self.streaming = False
+        self.closed = False
+        self.dead = False
+        self.session_id = None
+
+    def submit(self, prompt):
+        self.streaming = True
+        self.prompt = prompt
+
+    def poll(self):
+        events, self.queue = self.queue, []
+        return events
+
+    def is_streaming(self):
+        return self.streaming
+
+    def is_alive(self):
+        return not self.dead
+
+    @property
+    def is_closed(self):
+        return self.closed
+
+    def close(self):
+        self.closed = True
 
 
-def test_system_status_events_do_not_break_a_tool_run():
-    """Regression: the SDK emits `SystemMessage(subtype="status")` between
-    every consecutive tool call in real usage (tool, status, tool, status,
-    tool, ...). These must stay invisible to the grouping — they are never
-    rendered by the live-bubble loop, so letting them break a run defeats
-    the merge almost entirely (one tool call per line again).
-    """
-    events = [
-        {"type": "tool_use", "name": "Bash", "input": {"command": "echo one"}},
-        {"type": "system", "subtype": "status", "data": {}},
-        {"type": "tool_use", "name": "Grep", "input": {"pattern": "foo"}},
-        {"type": "system", "subtype": "status", "data": {}},
-        {"type": "tool_use", "name": "Read", "input": {"file_path": "a.md"}},
-        {"type": "system", "subtype": "status", "data": {}},
-    ]
-    grouped = _group_tool_events(events)
-    assert len(grouped) == 1
-    group = grouped[0]
-    assert group["type"] == "tool_use_group"
-    assert _format_tool_group_label(group["names"]) == "Bash, Grep, Read"
-    assert [c["name"] for c in group["calls"]] == ["Bash", "Grep", "Read"]
+@pytest.fixture
+def fake_chat(monkeypatch):
+    monkeypatch.setattr(chat, "ClaudeChat", FakeChat)
+    FakeChat.built = 0
+    FakeChat.fail_build = False
+    chat_data.save_chat_history([])
+    chat_data.save_chat_session_id(None)
+    chat._CHAT = None
+    chat._SESSION_ID = None
+    chat._CONNECT_ERROR = None
+    chat._turn_reset()
+    yield
+    chat.shutdown()
+    chat._CHAT = None
+    chat._CONNECT_ERROR = None
 
 
-def test_result_and_error_events_are_also_transparent():
-    events = [
-        {"type": "tool_use", "name": "Bash", "input": {"command": "cmd1"}},
-        {"type": "result", "cost": 0.01},
-        {"type": "tool_use", "name": "Bash", "input": {"command": "cmd2"}},
-        {"type": "error", "error": "transient"},
-    ]
-    grouped = _group_tool_events(events)
-    assert len(grouped) == 1
-    assert _format_tool_group_label(grouped[0]["names"]) == "Bash ×2"
+@pytest.fixture
+def routes(fake_chat):
+    app = FastHTML(secret_key="test-secret")  # no .sesskey file in the repo
+    chat.register(app.route)
+    return TestClient(app)
 
 
-def test_thinking_still_breaks_a_tool_run():
-    """Unlike system/result/error, `thinking` IS rendered (its own
-    expander) — it must remain a real separator between tool bursts."""
-    events = [
-        {"type": "tool_use", "name": "Bash", "input": {"command": "cmd1"}},
-        {"type": "thinking", "text": "pausing to think"},
-        {"type": "tool_use", "name": "Read", "input": {"file_path": "x.md"}},
-    ]
-    grouped = _group_tool_events(events)
-    assert [g["type"] for g in grouped] == [
-        "tool_use_group",
-        "thinking",
-        "tool_use_group",
-    ]
+def _clear_button(html: str) -> str:
+    return re.search(r'<button[^>]*hx-post="chat/clear"[^>]*>', html).group(0)
 
 
-def test_text_still_breaks_a_tool_run():
-    events = [
-        {"type": "tool_use", "name": "Bash", "input": {"command": "cmd1"}},
-        {"type": "text", "text": "now let me check the other file"},
-        {"type": "tool_use", "name": "Read", "input": {"file_path": "x.md"}},
-    ]
-    grouped = _group_tool_events(events)
-    assert [g["type"] for g in grouped] == [
-        "tool_use_group",
-        "text",
-        "tool_use_group",
-    ]
+def _history():
+    return [m["content"] for m in chat_data.load_chat_history()]
 
 
-def test_format_tool_call_known_tools_render_like_function_calls():
-    assert _format_tool_call("Read", {"file_path": "path/to/file.md"}) == (
-        'Read("path/to/file.md")'
+def test_clear_is_refused_while_streaming(routes):
+    assert chat._submit("prompt A") is None
+    chat._CHAT.queue.append({"type": "text", "text": "partial A"})
+    chat._tick()
+
+    assert "disabled" in _clear_button(to_xml(chat.render(None, {})))
+    r = routes.post("/chat/clear")
+    assert "still streaming" in r.text
+    assert _history() == ["prompt A"]
+    assert chat._TURN["streaming"]
+
+
+def test_finished_turn_is_saved_and_clear_works(routes):
+    assert chat._submit("prompt A") is None
+    c = chat._CHAT
+    c.queue.append({"type": "text", "text": "answer A"})
+    c.streaming = False
+    c.session_id = "sid-1"
+    r = routes.get("/chat/stream")
+
+    assert _history() == ["prompt A", "answer A"]
+    assert chat_data.load_chat_session_id() == "sid-1"
+    assert "disabled" not in _clear_button(r.text)
+    routes.post("/chat/clear")
+    assert _history() == []
+
+
+def test_stream_error_drops_client_and_next_prompt_reconnects(routes):
+    assert chat._submit("A") is None
+    c = chat._CHAT
+    c.session_id = "sid-1"
+    c.queue.append({"type": "error", "error": "CLI died"})
+    c.streaming = False
+    chat._tick()
+
+    assert chat._CHAT is None
+    time.sleep(0.2)  # client is closed on a background thread
+    assert c.closed
+    built = FakeChat.built
+    assert chat._submit("B") is None
+    assert FakeChat.built == built + 1
+    assert chat._CHAT.resume == "sid-1"
+
+
+def test_dead_subprocess_drops_client(routes):
+    assert chat._submit("A") is None
+    chat._CHAT.dead = True
+    chat._tick()
+    assert chat._CHAT is None
+    assert not chat._TURN["streaming"]
+
+
+def test_failed_reconnect_shows_retry(routes):
+    FakeChat.fail_build = True
+    assert chat._submit("A")  # returns an error message
+    html = to_xml(chat.render(None, {}))
+    assert "Retry connection" in html
+    FakeChat.fail_build = False
+    routes.post("/chat/retry")
+    routes.get("/chat/connect")
+    assert chat._CHAT is not None
+
+
+def test_shutdown_mid_stream_keeps_partial_reply_and_session(fake_chat):
+    assert chat._submit("E") is None
+    c = chat._CHAT
+    c.queue.append({"type": "text", "text": "half of E"})
+    chat._tick()
+    c.queue.append({"type": "text", "text": " more"})
+    c.session_id = "sid-9"
+
+    chat.shutdown()
+
+    assert _history()[-1] == "half of E more\n\n" + chat.INTERRUPTED_NOTE
+    assert chat_data.load_chat_session_id() == "sid-9"
+    assert c.closed and chat._CHAT is None and not chat._TURN["streaming"]
+    chat.shutdown()  # idempotent
+    chat.shutdown()
+
+
+def test_chat_content_is_escaped(fake_chat):
+    chat_data.save_chat_history(
+        [{"role": "user", "content": "<script>alert(1)</script>"}]
     )
-    assert (
-        _format_tool_call(
-            "Edit",
-            {
-                "file_path": "path/to/file.md",
-                "old_string": "foo",
-                "new_string": "bar",
-            },
-        )
-        == 'Edit("path/to/file.md", "foo", "bar")'
-    )
-    assert _format_tool_call("Bash", {"command": "gh auth status"}) == (
-        'Bash("gh auth status")'
-    )
-
-
-def test_format_tool_call_truncates_long_values():
-    rendered = _format_tool_call("Bash", {"command": "x" * 200})
-    assert rendered.startswith('Bash("')
-    assert len(rendered) < 100
-
-
-def test_format_tool_call_unknown_tool_falls_back_to_all_values():
-    rendered = _format_tool_call("SomeCustomTool", {"a": 1, "b": "hello"})
-    assert rendered == 'SomeCustomTool("1", "hello")'
-
-
-def test_format_tool_call_missing_input_renders_empty_parens():
-    assert _format_tool_call("Read", None) == "Read()"
-
-
-# ---------------------------------------------------------------------------
-# Fatal-SDK-error classification.
-#
-# These are pure classmethods, deliberately tested against the *exact* strings
-# the SDK produces. The SDK's stdout reader catches its own exception and
-# re-raises it downstream as a bare `Exception(str(e))` (see
-# claude_agent_sdk/_internal/query.py::_read_messages), so the original error
-# class never reaches us and detection must be substring-based. An earlier fix
-# classified by `isinstance` alone and was therefore a silent no-op — these
-# tests pin the real wire text so that cannot recur.
-#
-# `CLIJSONDecodeError` formats as f"Failed to decode JSON: {line[:100]}..." and
-# `ProcessError` as f"{message} (exit code: {n})".
-# ---------------------------------------------------------------------------
-
-_BUFFER_OVERFLOW_TEXT = (
-    "Failed to decode JSON: JSON message exceeded maximum buffer size of "
-    "1048576 bytes..."
-)
-
-
-def test_buffer_overflow_is_classified_fatal():
-    assert ClaudeChat._is_fatal_stream_error(Exception(_BUFFER_OVERFLOW_TEXT))
-
-
-def test_dead_subprocess_texts_are_classified_fatal():
-    for text in (
-        "Cannot write to terminated process",
-        "Command failed with exit code -9 (exit code: -9)",
-        "BrokenPipeError: [Errno 32] Broken pipe",
-        "process is not running",
-        "Not connected",
-    ):
-        assert ClaudeChat._is_fatal_stream_error(Exception(text)), text
-
-
-def test_ordinary_errors_are_not_classified_fatal():
-    for text in (
-        "model refused to answer",
-        "Tool execution failed: file not found",
-        "rate limit exceeded",
-    ):
-        assert not ClaudeChat._is_fatal_stream_error(Exception(text)), text
-
-
-def test_buffer_overflow_description_explains_the_cause():
-    described = ClaudeChat._describe_stream_error(Exception(_BUFFER_OVERFLOW_TEXT))
-    assert "more output than the chat transport could buffer" in described
-    # The raw SDK text is retained so operators can still grep for it.
-    assert "maximum buffer size" in described
-
-
-def test_non_fatal_description_is_passed_through_verbatim():
-    assert ClaudeChat._describe_stream_error(Exception("boom")) == "boom"
-
-
-# ---------------------------------------------------------------------------
-# _build_options — connect-time SDK overrides (model / effort)
-#
-# `model` and `effort` are turned into `claude --model` / `--effort` when the
-# SDK spawns its subprocess, so they only take effect on a fresh connect. These
-# assert the options object itself; the reconnect-on-change behaviour lives in
-# `render()` and is covered by app_check smoke testing.
-# ---------------------------------------------------------------------------
-
-
-def _options_only_chat(model=None, effort=None):
-    """A ClaudeChat with just enough state for `_build_options` — no connect."""
-    chat = ClaudeChat.__new__(ClaudeChat)
-    chat._chat_history = []
-    chat._resume_session_id = None
-    chat._model = model
-    chat._effort = effort
-    return chat
-
-
-def test_build_options_defaults_to_sdk_defaults():
-    options = _options_only_chat()._build_options()
-    assert options.model is None
-    assert getattr(options, "effort", None) is None
-
-
-def test_build_options_forwards_model_and_effort():
-    options = _options_only_chat(model="haiku", effort="low")._build_options()
-    assert options.model == "haiku"
-    assert options.effort == "low"
-
-
-def test_build_options_effort_independent_of_model():
-    options = _options_only_chat(effort="max")._build_options()
-    assert options.model is None
-    assert options.effort == "max"
+    assert "<script>alert(1)" not in to_xml(chat.render(None, {}))

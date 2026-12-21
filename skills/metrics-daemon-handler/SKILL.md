@@ -149,7 +149,7 @@ Watch three traps:
    against the database's mtime like every other accessor.
 2. Re-export it from `app/data/__init__.py`.
 3. Render it from a tab. Page files may only call `app/data/` functions —
-   see `.claude/rules/streamlit-app.md`.
+   see `.claude/rules/portal-app.md`.
 4. Degrade honestly: an unavailable store and a genuinely empty one produce the
    same empty rows, so check before rendering "0" as a fact. `load_handler_status()`
    surfaces a handler that failed.
